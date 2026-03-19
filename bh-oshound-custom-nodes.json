@@ -1,0 +1,58 @@
+{
+  "custom_types": {
+    "OS_Cluster": {
+      "icon": { "type": "font-awesome", "name": "server", "color": "#E74C3C" }
+    },
+    "OS_Namespace": {
+      "icon": { "type": "font-awesome", "name": "folder", "color": "#3498DB" }
+    },
+    "OS_User": {
+      "icon": { "type": "font-awesome", "name": "user", "color": "#2ECC71" }
+    },
+    "OS_Group": {
+      "icon": { "type": "font-awesome", "name": "users", "color": "#E67E22" }
+    },
+    "OS_ServiceAccount": {
+      "icon": { "type": "font-awesome", "name": "robot", "color": "#9B59B6" }
+    },
+    "OS_Identity": {
+      "icon": { "type": "font-awesome", "name": "id-card", "color": "#1ABC9C" }
+    },
+    "OS_ClusterRole": {
+      "icon": { "type": "font-awesome", "name": "shield-halved", "color": "#E74C3C" }
+    },
+    "OS_Role": {
+      "icon": { "type": "font-awesome", "name": "shield", "color": "#F39C12" }
+    },
+    "OS_ClusterRoleBinding": {
+      "icon": { "type": "font-awesome", "name": "link", "color": "#C0392B" }
+    },
+    "OS_RoleBinding": {
+      "icon": { "type": "font-awesome", "name": "link", "color": "#D35400" }
+    },
+    "OS_Node": {
+      "icon": { "type": "font-awesome", "name": "desktop", "color": "#2C3E50" }
+    },
+    "OS_SCC": {
+      "icon": { "type": "font-awesome", "name": "lock", "color": "#E74C3C" }
+    },
+    "OS_Pod": {
+      "icon": { "type": "font-awesome", "name": "cube", "color": "#3498DB" }
+    },
+    "OS_Deployment": {
+      "icon": { "type": "font-awesome", "name": "cubes", "color": "#2980B9" }
+    },
+    "OS_Secret": {
+      "icon": { "type": "font-awesome", "name": "key", "color": "#F1C40F" }
+    },
+    "OS_OAuthClient": {
+      "icon": { "type": "font-awesome", "name": "right-to-bracket", "color": "#8E44AD" }
+    },
+    "OS_MutatingWebhookConfig": {
+      "icon": { "type": "font-awesome", "name": "code-branch", "color": "#E74C3C" }
+    },
+    "OS_ValidatingWebhookConfig": {
+      "icon": { "type": "font-awesome", "name": "code-branch", "color": "#27AE60" }
+    }
+  }
+}

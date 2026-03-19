@@ -1,0 +1,606 @@
+# ============================================================
+# OSHound Red Team Lab — Declarative YAML Manifests
+# All resources for 21 Tier Zero rule misconfigurations
+# Label: oshound-lab=true
+# ============================================================
+
+# ── Namespace ──
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+# ── Service Accounts (in oshound-lab namespace) ──
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r02-clusteradmin-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r05-privesc-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r07-privscc-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r08-wildcard-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r09-impersonate-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r10-secretreader-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r11-tokenforger-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r12-nodecompromise-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r13-rbacmod-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r15-webhook-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r16-csr-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r17-etcd-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r18-kubesys-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r20-kubeletproxy-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: oshound-test-r21-ephemeral-sa
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+
+---
+# ── ClusterRoles ──
+
+# R05: Escalate + Bind on roles/clusterroles
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oshound-test-r05-escalate-bind
+  labels:
+    oshound-lab: "true"
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "clusterroles"]
+    verbs: ["escalate", "bind"]
+---
+# R05: Update on clusterrolebindings
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oshound-test-r05-update-crb
+  labels:
+    oshound-lab: "true"
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterrolebindings"]
+    verbs: ["update"]
+---
+# R07: Use privileged SCC
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oshound-test-r07-use-privileged-scc
+  labels:
+    oshound-lab: "true"
+rules:
+  - apiGroups: ["security.openshift.io"]
+    resources: ["securitycontextconstraints"]
+    resourceNames: ["privileged"]
+    verbs: ["use"]
+---
+# R08: Wildcard (* on *)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oshound-test-r08-wildcard-role
+  labels:
+    oshound-lab: "true"
+rules:
+  - apiGroups: ["*"]
+    resources: ["*"]
+    verbs: ["*"]
+---
+# R09: Impersonation
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oshound-test-r09-impersonation
+  labels:
+    oshound-lab: "true"
+rules:
+  - apiGroups: [""]
+    resources: ["users", "groups", "serviceaccounts"]
+    verbs: ["impersonate"]
+---
+# R10: Secret reader (cluster-wide)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oshound-test-r10-secret-reader
+  labels:
+    oshound-lab: "true"
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list"]
+---
+# R11: Token forger
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oshound-test-r11-token-forger
+  labels:
+    oshound-lab: "true"
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    verbs: ["create"]
+---
+# R13: RBAC modifier
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oshound-test-r13-rbac-modifier
+  labels:
+    oshound-lab: "true"
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterrolebindings", "clusterroles"]
+    verbs: ["create", "update", "patch"]
+---
+# R15: Webhook modifier
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oshound-test-r15-webhook-modifier
+  labels:
+    oshound-lab: "true"
+rules:
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["mutatingwebhookconfigurations", "validatingwebhookconfigurations"]
+    verbs: ["create", "update", "patch"]
+---
+# R16: CSR approver
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oshound-test-r16-csr-approver
+  labels:
+    oshound-lab: "true"
+rules:
+  - apiGroups: ["certificates.k8s.io"]
+    resources: ["certificatesigningrequests/approval"]
+    verbs: ["update"]
+---
+# R18: Pod creator (used via RoleBinding in kube-system)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oshound-test-r18-pod-creator
+  labels:
+    oshound-lab: "true"
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create"]
+---
+# R20: Kubelet proxy
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oshound-test-r20-kubelet-proxy
+  labels:
+    oshound-lab: "true"
+rules:
+  - apiGroups: [""]
+    resources: ["nodes/proxy"]
+    verbs: ["get", "create"]
+---
+# R21: Ephemeral container injector
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: oshound-test-r21-ephemeral-injector
+  labels:
+    oshound-lab: "true"
+rules:
+  - apiGroups: [""]
+    resources: ["pods/ephemeralcontainers"]
+    verbs: ["patch", "update"]
+
+---
+# ── ClusterRoleBindings ──
+
+# R02: SA → cluster-admin
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r02-clusteradmin-crb
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r02-clusteradmin-sa
+    namespace: oshound-lab
+---
+# R05: SA → escalate-bind role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r05-escalate-crb
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r05-escalate-bind
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r05-privesc-sa
+    namespace: oshound-lab
+---
+# R05: SA → update-crb role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r05-update-crb-binding
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r05-update-crb
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r05-privesc-sa
+    namespace: oshound-lab
+---
+# R07: SA → privileged SCC role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r07-privscc-crb
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r07-use-privileged-scc
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r07-privscc-sa
+    namespace: oshound-lab
+---
+# R08: SA → wildcard role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r08-wildcard-crb
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r08-wildcard-role
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r08-wildcard-sa
+    namespace: oshound-lab
+---
+# R09: SA → impersonation role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r09-impersonate-crb
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r09-impersonation
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r09-impersonate-sa
+    namespace: oshound-lab
+---
+# R10: SA → secret-reader role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r10-secretreader-crb
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r10-secret-reader
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r10-secretreader-sa
+    namespace: oshound-lab
+---
+# R11: SA → token-forger role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r11-tokenforger-crb
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r11-token-forger
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r11-tokenforger-sa
+    namespace: oshound-lab
+---
+# R12: SA → privileged SCC role (reuses R07 ClusterRole)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r12-privscc-crb
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r07-use-privileged-scc
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r12-nodecompromise-sa
+    namespace: oshound-lab
+---
+# R13: SA → RBAC modifier role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r13-rbacmod-crb
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r13-rbac-modifier
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r13-rbacmod-sa
+    namespace: oshound-lab
+---
+# R15: SA → webhook modifier role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r15-webhook-crb
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r15-webhook-modifier
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r15-webhook-sa
+    namespace: oshound-lab
+---
+# R16: SA → CSR approver role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r16-csr-crb
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r16-csr-approver
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r16-csr-sa
+    namespace: oshound-lab
+---
+# R19: system:authenticated → secret-reader (reuses R10 ClusterRole)
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r19-authenticated-crb
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r10-secret-reader
+subjects:
+  - kind: Group
+    name: system:authenticated
+    apiGroup: rbac.authorization.k8s.io
+---
+# R20: SA → kubelet proxy role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r20-kubeletproxy-crb
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r20-kubelet-proxy
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r20-kubeletproxy-sa
+    namespace: oshound-lab
+---
+# R21: SA → ephemeral injector role
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: oshound-test-r21-ephemeral-crb
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r21-ephemeral-injector
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r21-ephemeral-sa
+    namespace: oshound-lab
+
+---
+# ── RoleBindings in system namespaces ──
+
+# R17: SA → secret-reader in openshift-etcd
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: oshound-test-r17-etcd-rb
+  namespace: openshift-etcd
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r10-secret-reader
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r17-etcd-sa
+    namespace: oshound-lab
+---
+# R18: SA → pod-creator in kube-system
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: oshound-test-r18-kubesys-rb
+  namespace: kube-system
+  labels:
+    oshound-lab: "true"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: oshound-test-r18-pod-creator
+subjects:
+  - kind: ServiceAccount
+    name: oshound-test-r18-kubesys-sa
+    namespace: oshound-lab
+
+---
+# ── Workloads ──
+
+# R12: Privileged pod deployment
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: oshound-test-r12-privpod
+  namespace: oshound-lab
+  labels:
+    oshound-lab: "true"
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: oshound-test-r12
+  template:
+    metadata:
+      labels:
+        app: oshound-test-r12
+        oshound-lab: "true"
+    spec:
+      serviceAccountName: oshound-test-r12-nodecompromise-sa
+      hostPID: true
+      hostNetwork: true
+      containers:
+        - name: priv
+          image: registry.access.redhat.com/ubi8/ubi-minimal:latest
+          command: ["sleep", "infinity"]
+          securityContext:
+            privileged: true
