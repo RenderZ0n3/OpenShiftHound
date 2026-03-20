@@ -2,19 +2,21 @@
 
 **OpenShift BloodHound Collector** — Map attack paths in Red Hat OpenShift and Kubernetes clusters using [BloodHound Community Edition](https://github.com/SpecterOps/BloodHound).
 
-OSHound collects RBAC data from OpenShift/Kubernetes clusters and produces a [BloodHound OpenGraph](https://github.com/SpecterOps/BloodHound/wiki/OpenGraph) JSON file for attack path analysis.
+OSHound collects RBAC, workload, and configuration data from OpenShift/Kubernetes clusters and produces a [BloodHound OpenGraph](https://github.com/SpecterOps/BloodHound/wiki/OpenGraph) JSON file for attack path analysis.
 
 ## What It Does
 
-OSHound extracts identity, RBAC, and workload data from OpenShift clusters and builds a graph showing:
+OSHound extracts identity, RBAC, workload, and infrastructure data from OpenShift clusters and builds a graph showing:
 
 - **Who has access to what** — Users, Groups, ServiceAccounts and their role bindings
-- **Privilege escalation paths** — Escalate/bind verbs, wildcard roles, impersonation
+- **Privilege escalation paths** — Escalate/bind verbs, wildcard roles, impersonation, ClusterRole aggregation abuse
 - **Container escape routes** — Privileged SCCs, hostPID, hostNetwork, hostPath
 - **Secret exposure** — Which pods mount which secrets, who can read secrets cluster-wide
 - **Lateral movement** — ServiceAccount token theft, pod creation in sensitive namespaces
-
-Every edge includes security context (AbuseInfo, OPSEC, MITRE ATT&CK references) displayed directly in BloodHound CE.
+- **Network segmentation gaps** — Namespaces without NetworkPolicies
+- **Insecure routes** — Routes without TLS termination
+- **OAuth misconfigurations** — Token lifetime and inactivity timeout issues
+- **Supply chain risks** — BuildConfigs, ImageStream SSRF, ClusterImagePolicy coverage
 
 ## Quick Start
 
@@ -27,7 +29,7 @@ Every edge includes security context (AbuseInfo, OPSEC, MITRE ATT&CK references)
 ### Install
 
 ```bash
-git clone https://github.com/<your-username>/OSHound.git
+git clone https://github.com/RenderZ0n3/OSHound.git
 cd OSHound
 pip install -r requirements.txt
 ```
@@ -56,17 +58,27 @@ python register_custom_nodes.py --url http://localhost:8080 -u admin -p <bh-pass
 
 2. Upload the JSON file via BloodHound CE file upload
 
-3. Query with Cypher:
+3. Import the 50 pre-built detection queries:
+```bash
+python import_queries.py --url http://localhost:8080 -u admin -p <bh-password>
+```
+
+4. Query with Cypher:
 ```cypher
 // Who has cluster-admin?
-MATCH (s)-[:OS_HasClusterRoleBinding]->(cr:OS_ClusterRole)
+MATCH p = (s)-[:OS_HasClusterRoleBinding]->(crb:OS_ClusterRoleBinding)-[:OS_GrantsRole]->(cr:OS_ClusterRole)
 WHERE cr.objectid = 'CLUSTER-ADMIN'
-RETURN s
+RETURN p
 
 // Privileged SCC users
-MATCH (s)-[:OS_CanUseSCC]->(scc:OS_SCC)
+MATCH p = (s)-[:OS_CanUseSCC]->(scc:OS_SCC)
 WHERE scc.objectid = 'PRIVILEGED'
-RETURN s
+RETURN p
+
+// Insecure routes (no TLS)
+MATCH p = (ns:OS_Namespace)-[:OS_HasRoute]->(r:OS_Route)
+WHERE r.has_tls = false
+RETURN p
 
 // Attack path: SA -> Pod -> Secret
 MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod)-[:OS_MountsSecret]->(sec:OS_Secret)
@@ -81,22 +93,22 @@ openshifthound.py              Main orchestrator (4 phases: auth -> extract -> b
 extractor/
     auth.py                    OpenShift authentication (bearer token / kubeconfig / OAuth)
     client.py                  K8s REST client with continue-token pagination
-    metadata.py                Extract ClusterRoles, Roles, SCCs, Namespaces, Nodes, Webhooks
+    metadata.py                Extract ClusterRoles, Roles, SCCs, Namespaces, Nodes, Webhooks,
+                               Routes, OAuthConfig, BuildConfigs, ImageStreams,
+                               ClusterImagePolicies, NetworkPolicies, aggregation labels
     assignments.py             Extract Users, Groups, SAs, Pods, Secrets, Deployments
 
 graph/
-    nodes.py                   17 node types (Cluster, User, Group, SA, ClusterRole, Pod, etc.)
-    edges.py                   30+ edge types with auto-injected security context
-    security_context.py        AbuseInfo, OPSEC, MITRE ATT&CK dictionaries
+    nodes.py                   23 node types (Cluster, User, Group, SA, ClusterRole, Pod,
+                               Route, OAuthConfig, BuildConfig, ImageStream, etc.)
+    edges.py                   39+ edge types with structural properties
+    security_context.py        AbuseInfo, OPSEC, MITRE ATT&CK reference documentation
     osgraph.py                 OSGraph(OpenGraph) with deduplication and summary
 
+oshound_queries.json           50 Cypher detection queries for BloodHound CE
+import_queries.py              Upload queries to BloodHound CE saved queries
 register_custom_nodes.py       Register OS_* node icons in BloodHound CE
-bh-oshound-custom-nodes.json   Font Awesome icon definitions for 18 node types
-
-lab/
-    oshound_lab.py             Red team lab: plant 21 Tier Zero misconfigs on OpenShift
-    oshound_lab_manifests.yaml Declarative YAML for all lab resources
-    oshound_lab_mapping.md     Rule -> Resource -> Detection mapping with Cypher queries
+bh-oshound-custom-nodes.json   Font Awesome icon definitions for 23 node types
 ```
 
 ## Node Types
@@ -121,10 +133,17 @@ lab/
 | `OS_OAuthClient` | OpenShift OAuth client |
 | `OS_MutatingWebhookConfig` | Mutating admission webhook |
 | `OS_ValidatingWebhookConfig` | Validating admission webhook |
+| `OS_Route` | OpenShift route (with TLS status) |
+| `OS_OAuthConfig` | OAuth server configuration |
+| `OS_BuildConfig` | Build configuration (Docker/S2I/Custom) |
+| `OS_ClusterImagePolicy` | Cluster image signature policy |
+| `OS_ImageStream` | Image stream (with SSRF risk indicators) |
 
-## Tier Zero Detection
+## Detection Queries (50 Total)
 
-OSHound includes 21 Tier Zero detection rules covering:
+OSHound ships with 50 pre-built Cypher queries organized into three categories:
+
+### Tier Zero Detections (T0-R01 through T0-R32)
 
 | # | Rule | What It Detects |
 |---|------|----------------|
@@ -147,8 +166,34 @@ OSHound includes 21 Tier Zero detection rules covering:
 | 19 | system:authenticated | Non-trivial bindings to all authenticated users |
 | 20 | Kubelet Proxy | Direct kubelet API access (bypasses RBAC) |
 | 21 | Ephemeral Injection | Debug container injection into running pods |
+| 22 | Aggregation Injection | ClusterRoles that auto-inject into admin/edit/view |
+| 23 | Aggregation Abuse | Subjects who can create aggregated ClusterRoles |
+| 24 | Webhook Bypass | Admission webhooks with failurePolicy:Ignore |
+| 25 | Insecure Routes | Routes without TLS termination |
+| 26-27 | NetworkPolicy Gaps | Namespaces without NetworkPolicies |
+| 28 | OAuth Token Misconfiguration | Token lifetime and inactivity timeout issues |
+| 29 | ImageStream SSRF | ImageStreams with internal/external URL references |
+| 30 | BuildConfig Attack Surface | Docker/S2I/Custom build configurations |
+| 31 | ClusterImagePolicy | Image signature verification coverage |
+| 32 | Secret Env Vars | Pods leaking secrets via environment variables |
 
-See [lab/oshound_lab_mapping.md](lab/oshound_lab_mapping.md) for all Cypher queries.
+### Attack Path Queries
+
+- RBAC Chain: Subject -> ClusterRoleBinding -> ClusterRole -> Permissions
+- ServiceAccount -> Pod -> Node mapping
+- Secret Exposure: SA -> Pod -> Secret
+- Shortest Path: Any SA to Cluster resources
+- Privileged Pods on Nodes
+- All SCC Assignments
+- Group -> ClusterRole Permissions
+- Aggregation Privilege Escalation chains
+- Route -> Secret Exposure via plaintext
+- Webhook Bypass -> Unrestricted API access
+
+### Overview Queries
+
+- Graph Statistics (node/edge type counts)
+- Security Posture Dashboard (OAuth + routes + aggregation)
 
 ## Minimum Permissions
 
@@ -161,24 +206,11 @@ See [lab/oshound_lab_mapping.md](lab/oshound_lab_mapping.md) for all Cypher quer
 
 **Recommended: `cluster-reader`** for full graph visibility without write access.
 
-## Red Team Lab
-
-Plant deliberate RBAC misconfigurations on a test cluster to validate detection:
-
-```bash
-# Plant all 21 Tier Zero misconfigs
-python lab/oshound_lab.py --local
-
-# Cleanup
-python lab/oshound_lab.py --local --cleanup
-```
-
 ## Useful Links
 
 - [BloodHound CE](https://github.com/SpecterOps/BloodHound) — Graph-based identity attack path analysis
 - [BloodHound OpenGraph](https://github.com/SpecterOps/BloodHound/wiki/OpenGraph) — Custom graph data format
 - [bhopengraph](https://pypi.org/project/bhopengraph/) — Python library for OpenGraph format
-- [SFHound](https://github.com/SpecterOps/SFHound) — Salesforce collector (architecture reference)
 
 ## License
 
