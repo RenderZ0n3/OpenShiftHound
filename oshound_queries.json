@@ -1,0 +1,252 @@
+[
+    {
+        "name": "[T0-R01] Cluster-Admin ClusterRole",
+        "description": "Identifies the cluster-admin ClusterRole which grants full wildcard access to all resources cluster-wide.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[:OS_WildcardVerb]->(c:OS_Cluster) WHERE n.objectid = 'CLUSTER-ADMIN' RETURN p"
+    },
+    {
+        "name": "[T0-R02] Subjects Bound to Cluster-Admin",
+        "description": "All users, groups, and service accounts directly bound to cluster-admin via ClusterRoleBindings.",
+        "query": "MATCH p = (n)-[:OS_HasClusterRoleBinding]->(r:OS_ClusterRole) WHERE r.objectid = 'CLUSTER-ADMIN' RETURN p LIMIT 30"
+    },
+    {
+        "name": "[T0-R03] system:masters Group",
+        "description": "The system:masters group bypasses ALL RBAC — hardcoded in the API server.",
+        "query": "MATCH p = (g:OS_Group)-[:OS_HasClusterRoleBinding]->(r:OS_ClusterRole) WHERE g.objectid = 'SYSTEM:MASTERS' RETURN p"
+    },
+    {
+        "name": "[T0-R04] system:masters Members",
+        "description": "Users who are members of system:masters. These users bypass all RBAC checks entirely.",
+        "query": "MATCH (g:OS_Group) WHERE g.objectid = 'SYSTEM:MASTERS' OPTIONAL MATCH p = (n)-[:OS_MemberOfGroup]->(g) RETURN p, g"
+    },
+    {
+        "name": "[T0-R05] Privilege Escalation Roles",
+        "description": "ClusterRoles with escalate/bind on roles/clusterroles or update on clusterrolebindings. Can promote any subject to cluster-admin.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[e]->(target) WHERE (type(e) = 'OS_CanEscalate' AND e.resource IN ['roles', 'clusterroles']) OR (type(e) = 'OS_CanBind' AND e.resource IN ['roles', 'clusterroles']) OR (type(e) = 'OS_CanUpdate' AND e.resource = 'clusterrolebindings') RETURN p LIMIT 25"
+    },
+    {
+        "name": "[T0-R06] Privileged SCC",
+        "description": "The privileged SecurityContextConstraint — allows full host access and container escape.",
+        "query": "MATCH p = (n)-[:OS_CanUseSCC]->(scc:OS_SCC) WHERE scc.objectid = 'PRIVILEGED' RETURN p LIMIT 1"
+    },
+    {
+        "name": "[T0-R07] Subjects With Privileged SCC",
+        "description": "Subjects that can use the privileged SCC. Can create pods with full host access enabling container escape.",
+        "query": "MATCH p = (n)-[:OS_CanUseSCC]->(scc:OS_SCC) WHERE scc.objectid = 'PRIVILEGED' RETURN p LIMIT 25"
+    },
+    {
+        "name": "[T0-R08] Wildcard ClusterRoles",
+        "description": "ClusterRoles granting all verbs on all resources in all API groups — cluster-admin equivalents.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[e:OS_WildcardVerb]->(c) WHERE e.isWildcardResource = true AND e.isWildcardApiGroup = true RETURN p LIMIT 10"
+    },
+    {
+        "name": "[T0-R09] Impersonation Roles",
+        "description": "ClusterRoles that can impersonate users, groups, or service accounts. Impersonating system:admin bypasses all RBAC.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[e:OS_CanImpersonate]->(target) WHERE e.resource IN ['users', 'groups', 'serviceaccounts'] RETURN p LIMIT 25"
+    },
+    {
+        "name": "[T0-R10] Cluster-Wide Secret Readers",
+        "description": "ClusterRoles that can get or list secrets across all namespaces. Can steal SA tokens, TLS certs, and app credentials.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[e]->(target) WHERE (type(e) = 'OS_CanGet' OR type(e) = 'OS_CanList') AND e.resource = 'secrets' AND e.namespace = '' RETURN p LIMIT 25"
+    },
+    {
+        "name": "[T0-R11] Token Forgers",
+        "description": "ClusterRoles that can create ServiceAccount tokens. Can forge credentials for any SA including cluster-admin.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[e:OS_CanCreateSAToken]->(target) RETURN p LIMIT 25"
+    },
+    {
+        "name": "[T0-R12] Node Compromise Path",
+        "description": "Pods with hostPID or hostNetwork that can escape to the underlying node. Shows SA, pod, and target node.",
+        "query": "MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod)-[:OS_RunsOnNode]->(n:OS_Node) WHERE pod.hostPID = true OR pod.hostNetwork = true RETURN p LIMIT 25"
+    },
+    {
+        "name": "[T0-R13] RBAC Modifiers",
+        "description": "ClusterRoles that can create/update/patch RBAC resources cluster-wide.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[e:OS_CanCreate|OS_CanUpdate|OS_CanPatch]->(target) WHERE e.resource IN ['clusterrolebindings', 'rolebindings', 'clusterroles', 'roles'] AND e.namespace = '' RETURN p LIMIT 25"
+    },
+    {
+        "name": "[T0-R14] OAuth Infrastructure",
+        "description": "OpenShift OAuthClients — compromising these affects all cluster authentication flows.",
+        "query": "MATCH p = (n:OS_OAuthClient)-[]->(target) RETURN p LIMIT 25"
+    },
+    {
+        "name": "[T0-R15] Webhook Modifiers",
+        "description": "ClusterRoles that can create/update/patch admission webhooks. Can intercept and alter every API request.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[e:OS_CanCreate|OS_CanUpdate|OS_CanPatch]->(target) WHERE e.resource IN ['mutatingwebhookconfigurations', 'validatingwebhookconfigurations'] RETURN p LIMIT 25"
+    },
+    {
+        "name": "[T0-R16] CSR Approvers",
+        "description": "ClusterRoles that can approve CertificateSigningRequests — can issue cluster-trusted TLS certificates.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[e:OS_CanUpdate]->(target) WHERE e.resource = 'certificatesigningrequests' AND e.subresource = 'approval' RETURN p LIMIT 10"
+    },
+    {
+        "name": "[T0-R17] etcd Secret Access",
+        "description": "Service accounts whose pods mount etcd TLS certs. Direct etcd access bypasses all Kubernetes RBAC.",
+        "query": "MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod)-[:OS_MountsSecret]->(s:OS_Secret) WHERE s.name CONTAINS 'ETCD' AND s.type = 'kubernetes.io/tls' RETURN p LIMIT 25"
+    },
+    {
+        "name": "[T0-R18] kube-system Pod Creators",
+        "description": "Roles that can create pods cluster-wide (includes kube-system) — enables controller manipulation.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[e:OS_CanCreate]->(target) WHERE e.resource = 'pods' AND e.namespace = '' RETURN p LIMIT 10"
+    },
+    {
+        "name": "[T0-R19] system:authenticated Non-Trivial Bindings",
+        "description": "Non-default ClusterRoleBindings to system:authenticated. Every authenticated user inherits these permissions.",
+        "query": "MATCH p = (g)-[:OS_HasClusterRoleBinding]->(role:OS_ClusterRole) WHERE g.objectid = 'SYSTEM:AUTHENTICATED' AND NOT role.objectid IN ['SYSTEM:DISCOVERY', 'SYSTEM:BASIC-USER', 'SYSTEM:PUBLIC-INFO-VIEWER', 'SYSTEM:OPENSHIFT:DISCOVERY', 'SYSTEM:OPENSHIFT:PUBLIC-INFO-VIEWER', 'SYSTEM:SCOPE-IMPERSONATION'] RETURN p LIMIT 25"
+    },
+    {
+        "name": "[T0-R20] Kubelet Proxy Access",
+        "description": "ClusterRoles with nodes/proxy access — bypasses API server RBAC and audit trail via direct kubelet API.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[e:OS_CanProxyNode]->(target) RETURN p LIMIT 10"
+    },
+    {
+        "name": "[T0-R21] Ephemeral Container Injection",
+        "description": "ClusterRoles that can inject debug containers into running pods. Equivalent to exec but bypasses exec-specific SIEM rules.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[e:OS_CanInjectEphemeral]->(target) RETURN p LIMIT 10"
+    },
+    {
+        "name": "[Attack Path] RBAC Chain: Subject -> CRB -> ClusterRole -> Permission",
+        "description": "Full RBAC binding chain from subject through ClusterRoleBinding to ClusterRole to wildcard permissions.",
+        "query": "MATCH p = (s)-[:OS_BoundVia]->(crb:OS_ClusterRoleBinding)-[:OS_GrantsRole]->(cr:OS_ClusterRole)-[:OS_WildcardVerb]->(c:OS_Cluster) RETURN p LIMIT 10"
+    },
+    {
+        "name": "[Attack Path] ServiceAccount -> Pod -> Node",
+        "description": "Which service accounts run which pods on which nodes. Lateral movement from SA compromise to node access.",
+        "query": "MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod)-[:OS_RunsOnNode]->(n:OS_Node) RETURN p LIMIT 15"
+    },
+    {
+        "name": "[Attack Path] Secret Exposure: SA -> Pod -> Secret",
+        "description": "Which secrets are mounted by which pods and accessible via which service accounts.",
+        "query": "MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod)-[:OS_MountsSecret]->(sec:OS_Secret) RETURN p LIMIT 15"
+    },
+    {
+        "name": "[Attack Path] Shortest Path: Any SA to Cluster",
+        "description": "Shortest attack path from any service account to the cluster. Fastest privilege escalation chain.",
+        "query": "MATCH (sa:OS_ServiceAccount), (c:OS_Cluster) MATCH p = shortestPath((sa)-[*1..6]->(c)) RETURN p LIMIT 5"
+    },
+    {
+        "name": "[Attack Path] Privileged Pods on Nodes",
+        "description": "Pods with hostPID or hostNetwork and which nodes they run on. Direct container escape risk.",
+        "query": "MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod)-[:OS_RunsOnNode]->(n:OS_Node) WHERE pod.hostPID = true OR pod.hostNetwork = true RETURN p LIMIT 25"
+    },
+    {
+        "name": "[Attack Path] All SCC Assignments",
+        "description": "All subjects mapped to their SecurityContextConstraints. Highlights overly permissive SCC grants.",
+        "query": "MATCH p = (n)-[:OS_CanUseSCC]->(scc:OS_SCC) RETURN p LIMIT 25"
+    },
+    {
+        "name": "[Attack Path] Group -> ClusterRole Permissions",
+        "description": "Which groups have ClusterRoleBindings and what roles they grant. Useful for auditing AD/LDAP group access.",
+        "query": "MATCH p = (g:OS_Group)-[:OS_HasClusterRoleBinding]->(role:OS_ClusterRole) RETURN p LIMIT 25"
+    },
+    {
+        "name": "[Attack Path] User -> Group Memberships",
+        "description": "All users and their group memberships. Shows which users inherit permissions via groups.",
+        "query": "MATCH (g:OS_Group) OPTIONAL MATCH p = (u)-[:OS_MemberOfGroup]->(g) RETURN p, g LIMIT 25"
+    },
+    {
+        "name": "[Overview] Node Counts by Type",
+        "description": "Summary of all OS_ node types in the graph with counts.",
+        "query": "MATCH (n) WHERE any(l IN labels(n) WHERE l STARTS WITH 'OS_') RETURN labels(n) AS type, count(n) AS count ORDER BY count DESC"
+    },
+    {
+        "name": "[Overview] Edge Type Counts",
+        "description": "All OS_ relationship types with counts. Distribution of bindings, permissions, and workload edges.",
+        "query": "MATCH ()-[r]->() WHERE type(r) STARTS WITH 'OS_' RETURN type(r) AS edge_type, count(r) AS count ORDER BY count DESC"
+    },
+    {
+        "name": "[Overview] All Namespaces",
+        "description": "Lists all namespaces in the cluster.",
+        "query": "MATCH p = (ns:OS_Namespace)-[]->(c:OS_Cluster) RETURN p LIMIT 100"
+    },
+    {
+        "name": "[Overview] ClusterRoles with Binding Counts",
+        "description": "All ClusterRoles and how many subjects are bound to each. Identifies over-provisioned roles.",
+        "query": "MATCH p = (s)-[:OS_HasClusterRoleBinding]->(cr:OS_ClusterRole) RETURN p LIMIT 50"
+    },
+    {
+        "name": "[T0-R22] Aggregated ClusterRole Injection",
+        "description": "ClusterRoles with aggregate-to-admin/edit/view labels that auto-inject rules into built-in roles. Attackers can escalate privileges by creating a labeled ClusterRole.",
+        "query": "MATCH p = (cr:OS_ClusterRole)-[:OS_AggregatesTo]->(target:OS_ClusterRole) RETURN p"
+    },
+    {
+        "name": "[T0-R23] Subjects Who Can Create Aggregated ClusterRoles",
+        "description": "Subjects that can create ClusterRoles — they can inject rules into admin/edit/view via aggregation labels. Critical privilege escalation vector.",
+        "query": "MATCH p = (s)-[:OS_HasClusterRoleBinding]->(cr:OS_ClusterRole)-[e:OS_CanCreate]->(target) WHERE e.resource = 'clusterroles' AND e.namespace = '' RETURN p LIMIT 25"
+    },
+    {
+        "name": "[T0-R24] Webhook failurePolicy:Ignore",
+        "description": "Admission webhooks with failurePolicy:Ignore. If the webhook is down, API requests bypass validation silently — attacker can DoS the webhook to disable policy enforcement.",
+        "query": "MATCH p = (c:OS_Cluster)<-[:OS_BelongsToCluster]-(w) WHERE (w:OS_ValidatingWebhookConfig OR w:OS_MutatingWebhookConfig) AND w.has_failure_policy_ignore = true RETURN p"
+    },
+    {
+        "name": "[T0-R25] Insecure Routes (No TLS)",
+        "description": "Routes without TLS termination. Traffic is sent in plaintext — credentials, tokens, and API data can be intercepted on the wire.",
+        "query": "MATCH p = (ns:OS_Namespace)-[:OS_HasRoute]->(r:OS_Route) WHERE r.has_tls = false RETURN p"
+    },
+    {
+        "name": "[T0-R26] Namespaces Without NetworkPolicy",
+        "description": "Namespaces with zero NetworkPolicies. All pod-to-pod traffic is unrestricted — lateral movement is trivial after initial compromise.",
+        "query": "MATCH p = (ns:OS_Namespace)-[:OS_BelongsToCluster]->(c:OS_Cluster) WHERE ns.networkpolicy_count = 0 AND NOT ns.name STARTS WITH 'OPENSHIFT-' AND NOT ns.name IN ['DEFAULT', 'KUBE-SYSTEM', 'KUBE-PUBLIC', 'KUBE-NODE-LEASE'] RETURN p"
+    },
+    {
+        "name": "[T0-R27] All Namespaces Without NetworkPolicy (Including System)",
+        "description": "All namespaces with zero NetworkPolicies including system namespaces. Complete network segmentation gap view.",
+        "query": "MATCH p = (ns:OS_Namespace)-[:OS_BelongsToCluster]->(c:OS_Cluster) WHERE ns.networkpolicy_count = 0 RETURN p"
+    },
+    {
+        "name": "[T0-R28] OAuth Token Max Age Misconfiguration",
+        "description": "OAuth config with excessively long token lifetime (>24h) or missing inactivity timeout. Stolen tokens remain valid for extended periods.",
+        "query": "MATCH p = (c:OS_Cluster)-[:OS_HasOAuthConfig]->(o:OS_OAuthConfig) WHERE o.accessTokenMaxAgeSeconds > 86400 OR o.accessTokenInactivityTimeout = '' RETURN p"
+    },
+    {
+        "name": "[T0-R29] ImageStream SSRF Risk (CVE-2025-14443)",
+        "description": "ImageStreams with internal registry references. May be exploitable for SSRF to scan internal networks or access metadata services.",
+        "query": "MATCH p = (ns:OS_Namespace)-[:OS_HasImageStream]->(i:OS_ImageStream) WHERE i.has_internal_reference = true RETURN p"
+    },
+    {
+        "name": "[T0-R30] BuildConfig Attack Surface",
+        "description": "All BuildConfigs with their strategy types. Docker strategy builds can execute arbitrary code during image build. Source strategy with Git can be manipulated via repo compromise.",
+        "query": "MATCH p = (ns:OS_Namespace)-[:OS_HasBuildConfig]->(b:OS_BuildConfig) RETURN p"
+    },
+    {
+        "name": "[T0-R31] ClusterImagePolicy Coverage",
+        "description": "ClusterImagePolicies and their scope. If no policy exists or scope is narrow, unsigned/untrusted images can run in the cluster.",
+        "query": "MATCH p = (c:OS_Cluster)-[:OS_HasImagePolicy]->(pol:OS_ClusterImagePolicy) RETURN p"
+    },
+    {
+        "name": "[T0-R32] Pods Using Secrets via Environment Variables",
+        "description": "Pods that reference secrets through env vars instead of volume mounts. Secrets in env vars leak into logs, crash dumps, and child processes.",
+        "query": "MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod) WHERE pod.secret_env_count > 0 RETURN p LIMIT 25"
+    },
+    {
+        "name": "[Attack Path] Aggregation Privilege Escalation Chain",
+        "description": "Full attack path: Subject who can create ClusterRoles -> creates aggregated CR -> injects into admin/edit/view -> all subjects bound to those roles get escalated permissions.",
+        "query": "MATCH p = (creator)-[:OS_HasClusterRoleBinding]->(cr:OS_ClusterRole)-[e:OS_CanCreate]->(target) WHERE e.resource = 'clusterroles' AND e.namespace = '' RETURN p LIMIT 20"
+    },
+    {
+        "name": "[Attack Path] Route -> Secret Exposure via Plaintext",
+        "description": "Insecure routes in namespaces that also contain secrets. Plaintext traffic may expose secret data used by applications in the same namespace.",
+        "query": "MATCH p = (ns:OS_Namespace)-[:OS_HasRoute]->(r:OS_Route) WHERE r.has_tls = false RETURN p LIMIT 15"
+    },
+    {
+        "name": "[Attack Path] Webhook Bypass -> Unrestricted API Access",
+        "description": "If a webhook has failurePolicy:Ignore, an attacker who can DoS the webhook endpoint gains unrestricted API access. Shows subjects who can delete/update webhook endpoints.",
+        "query": "MATCH p = (s)-[:OS_HasClusterRoleBinding]->(cr:OS_ClusterRole)-[e:OS_CanUpdate|OS_CanDelete|OS_CanPatch]->(target) WHERE e.resource IN ['validatingwebhookconfigurations', 'mutatingwebhookconfigurations'] RETURN p LIMIT 15"
+    },
+    {
+        "name": "[Overview] All Routes",
+        "description": "All routes with TLS status. Shows network exposure points for the cluster.",
+        "query": "MATCH p = (ns:OS_Namespace)-[:OS_HasRoute]->(r:OS_Route) RETURN p"
+    },
+    {
+        "name": "[Overview] All ImageStreams",
+        "description": "All ImageStreams showing internal reference status for SSRF risk assessment.",
+        "query": "MATCH p = (ns:OS_Namespace)-[:OS_HasImageStream]->(i:OS_ImageStream) RETURN p LIMIT 50"
+    },
+    {
+        "name": "[Overview] Security Posture Dashboard",
+        "description": "Aggregate security posture: insecure routes, missing NetworkPolicies, webhook bypasses, OAuth issues, and aggregation risks in one view.",
+        "query": "MATCH p = (c:OS_Cluster)-[:OS_HasOAuthConfig]->(o:OS_OAuthConfig) RETURN p UNION MATCH p = (ns:OS_Namespace)-[:OS_HasRoute]->(r:OS_Route) WHERE r.has_tls = false RETURN p UNION MATCH p = (cr:OS_ClusterRole)-[:OS_AggregatesTo]->(target:OS_ClusterRole) RETURN p LIMIT 10"
+    }
+]

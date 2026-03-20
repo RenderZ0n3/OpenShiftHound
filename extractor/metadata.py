@@ -2,7 +2,8 @@
 extractor/metadata.py — Extract cluster metadata (non-identity objects).
 
 Pulls: ClusterRoles, Roles, SCCs, Namespaces, Nodes, OAuthClients,
-       MutatingWebhookConfigs, ValidatingWebhookConfigs, CRDs.
+       MutatingWebhookConfigs, ValidatingWebhookConfigs,
+       Routes, NetworkPolicies, OAuth config, BuildConfigs.
 """
 
 
@@ -76,6 +77,48 @@ class MetadataExtractor:
         print(f"    [+] {len(items)} ValidatingWebhookConfigs")
         return items
 
+    def extract_routes(self):
+        print("[*] Extracting Routes (all namespaces)...")
+        items = self.client.list_resource(
+            "/apis/route.openshift.io/v1/routes"
+        )
+        print(f"    [+] {len(items)} Routes")
+        return items
+
+    def extract_networkpolicies(self):
+        print("[*] Extracting NetworkPolicies (all namespaces)...")
+        items = self.client.list_resource(
+            "/apis/networking.k8s.io/v1/networkpolicies"
+        )
+        print(f"    [+] {len(items)} NetworkPolicies")
+        return items
+
+    def extract_oauth_config(self):
+        """Extract the cluster OAuth configuration (singleton)."""
+        print("[*] Extracting OAuth cluster config...")
+        data = self.client.get("/apis/config.openshift.io/v1/oauths/cluster")
+        if data:
+            print("    [+] OAuth config retrieved")
+            return [data]
+        print("    [-] OAuth config not available")
+        return []
+
+    def extract_buildconfigs(self):
+        print("[*] Extracting BuildConfigs (all namespaces)...")
+        items = self.client.list_resource(
+            "/apis/build.openshift.io/v1/buildconfigs"
+        )
+        print(f"    [+] {len(items)} BuildConfigs")
+        return items
+
+    def extract_cluster_image_policies(self):
+        print("[*] Extracting ClusterImagePolicies...")
+        items = self.client.list_resource(
+            "/apis/config.openshift.io/v1/clusterimagepolicies"
+        )
+        print(f"    [+] {len(items)} ClusterImagePolicies")
+        return items
+
     def extract_all(self):
         """Extract all metadata in one call. Returns a dict of resource lists."""
         return {
@@ -89,4 +132,9 @@ class MetadataExtractor:
             "oauthclients": self.extract_oauthclients(),
             "mutating_webhooks": self.extract_mutating_webhooks(),
             "validating_webhooks": self.extract_validating_webhooks(),
+            "routes": self.extract_routes(),
+            "networkpolicies": self.extract_networkpolicies(),
+            "oauth_config": self.extract_oauth_config(),
+            "buildconfigs": self.extract_buildconfigs(),
+            "cluster_image_policies": self.extract_cluster_image_policies(),
         }

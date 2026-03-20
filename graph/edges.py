@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 from bhopengraph.Edge import Edge as _BHEdge
 from bhopengraph.Properties import Properties as _BHProperties
 
-from graph.security_context import get_edge_context
+# security_context.py retained as reference documentation for edge semantics
 
 _PRIMITIVE_TYPES = (str, int, float, bool)
 
@@ -28,21 +28,20 @@ def _norm_id(v):
 
 
 def _make_edge(start, end, kind, properties=None):
-    """Create a bhopengraph.Edge with normalized IDs and security context."""
+    """Create a bhopengraph.Edge with normalized IDs and structural properties only.
+
+    Security context is NOT stored on edges because BloodHound CE's React Query
+    cache uses edge IDs that can collide across Cypher queries, causing stale
+    context to display in the Relationship Information panel. Context descriptions
+    live in oshound_queries.json (query descriptions) and security_context.py
+    (reference documentation) instead.
+    """
     start = _norm_id(start) or start
     end = _norm_id(end) or end
 
-    # Merge explicit properties with security context for this edge kind
-    merged = dict(properties or {})
-    ctx = get_edge_context(kind)
-    if ctx:
-        for k, v in ctx.items():
-            if k not in merged:
-                merged[k] = v
-
     bh_props = None
-    if merged:
-        clean = {k: v for k, v in merged.items()
+    if properties:
+        clean = {k: v for k, v in properties.items()
                  if v is not None and isinstance(v, _PRIMITIVE_TYPES)}
         if clean:
             bh_props = _BHProperties(**clean)
@@ -392,4 +391,111 @@ class EdgeBuilder:
         for c in oauthclients:
             name = c.get("metadata", {}).get("name", "")
             edges.append(_make_edge(cluster_id, name, "OS_HasOAuthClient"))
+        return edges
+
+    # ── Route Edges ──
+
+    def build_route_edges(self, routes):
+        """OS_HasRoute: Namespace → Route."""
+        edges = []
+        for r in routes:
+            uid = r.get("metadata", {}).get("uid", "")
+            ns = r.get("metadata", {}).get("namespace", "")
+            if ns:
+                edges.append(_make_edge(ns, uid, "OS_HasRoute"))
+        return edges
+
+    # ── OAuth Config Edges ──
+
+    def build_oauth_config_edges(self, oauth_configs, cluster_id):
+        """OS_HasOAuthConfig: Cluster → OAuthConfig."""
+        edges = []
+        for _ in oauth_configs:
+            edges.append(_make_edge(cluster_id, "oauth::cluster", "OS_HasOAuthConfig"))
+        return edges
+
+    # ── BuildConfig Edges ──
+
+    def build_buildconfig_edges(self, buildconfigs):
+        """OS_HasBuildConfig: Namespace → BuildConfig."""
+        edges = []
+        for bc in buildconfigs:
+            uid = bc.get("metadata", {}).get("uid", "")
+            ns = bc.get("metadata", {}).get("namespace", "")
+            if ns:
+                edges.append(_make_edge(ns, uid, "OS_HasBuildConfig"))
+        return edges
+
+    # ── ImageStream Edges ──
+
+    def build_imagestream_edges(self, imagestreams):
+        """OS_HasImageStream: Namespace → ImageStream."""
+        edges = []
+        for i in imagestreams:
+            uid = i.get("metadata", {}).get("uid", "")
+            ns = i.get("metadata", {}).get("namespace", "")
+            if ns:
+                edges.append(_make_edge(ns, uid, "OS_HasImageStream"))
+        return edges
+
+    # ── ClusterImagePolicy Edges ──
+
+    def build_image_policy_edges(self, policies, cluster_id):
+        """OS_HasImagePolicy: Cluster → ClusterImagePolicy."""
+        edges = []
+        for p in policies:
+            name = p.get("metadata", {}).get("name", "")
+            edges.append(_make_edge(cluster_id, f"cip::{name}", "OS_HasImagePolicy"))
+        return edges
+
+    # ── Pod Secret Env Edges ──
+
+    def build_pod_secret_env_edges(self, pods, secret_lookup=None):
+        """OS_UsesSecretEnv: Pod → Secret (from env var references, CIS 5.4.1)."""
+        edges = []
+        for p in pods:
+            p_id = p.get("metadata", {}).get("uid", "")
+            ns = p.get("metadata", {}).get("namespace", "")
+            spec = p.get("spec", {})
+            seen = set()
+            for container in (spec.get("containers", []) or []):
+                for e in (container.get("env", []) or []):
+                    ref = (e.get("valueFrom") or {}).get("secretKeyRef")
+                    if ref and ref.get("name"):
+                        key = f"{ns}/{ref['name']}"
+                        if key not in seen:
+                            seen.add(key)
+                            secret_id = secret_lookup.get(key, key) if secret_lookup else key
+                            edges.append(_make_edge(p_id, secret_id, "OS_UsesSecretEnv", {
+                                "env_var": e.get("name", ""),
+                                "secret_key": ref.get("key", ""),
+                            }))
+                for ef in (container.get("envFrom", []) or []):
+                    sr = ef.get("secretRef")
+                    if sr and sr.get("name"):
+                        key = f"{ns}/{sr['name']}"
+                        if key not in seen:
+                            seen.add(key)
+                            secret_id = secret_lookup.get(key, key) if secret_lookup else key
+                            edges.append(_make_edge(p_id, secret_id, "OS_UsesSecretEnv"))
+        return edges
+
+    # ── Aggregated ClusterRole Edges ──
+
+    def build_aggregate_clusterrole_edges(self, clusterroles):
+        """OS_AggregatesTo: ClusterRole → ClusterRole (via aggregate labels)."""
+        edges = []
+        target_map = {
+            "rbac.authorization.k8s.io/aggregate-to-admin": "admin",
+            "rbac.authorization.k8s.io/aggregate-to-edit": "edit",
+            "rbac.authorization.k8s.io/aggregate-to-view": "view",
+        }
+        for cr in clusterroles:
+            name = cr.get("metadata", {}).get("name", "")
+            labels = cr.get("metadata", {}).get("labels", {}) or {}
+            for label_key, target_role in target_map.items():
+                if labels.get(label_key) == "true":
+                    edges.append(_make_edge(name, target_role, "OS_AggregatesTo", {
+                        "target_role": target_role,
+                    }))
         return edges

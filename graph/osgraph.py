@@ -34,6 +34,11 @@ _KIND_LABELS: Dict[str, str] = {
     "OS_OAuthClient":             "OAuth clients",
     "OS_MutatingWebhookConfig":   "mutating webhooks",
     "OS_ValidatingWebhookConfig": "validating webhooks",
+    "OS_Route":                   "routes",
+    "OS_OAuthConfig":             "OAuth configs",
+    "OS_BuildConfig":             "build configs",
+    "OS_ClusterImagePolicy":      "image policies",
+    "OS_ImageStream":             "image streams",
 }
 
 

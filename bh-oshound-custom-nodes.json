@@ -53,6 +53,21 @@
     },
     "OS_ValidatingWebhookConfig": {
       "icon": { "type": "font-awesome", "name": "code-branch", "color": "#27AE60" }
+    },
+    "OS_Route": {
+      "icon": { "type": "font-awesome", "name": "route", "color": "#16A085" }
+    },
+    "OS_OAuthConfig": {
+      "icon": { "type": "font-awesome", "name": "gear", "color": "#8E44AD" }
+    },
+    "OS_BuildConfig": {
+      "icon": { "type": "font-awesome", "name": "hammer", "color": "#D35400" }
+    },
+    "OS_ClusterImagePolicy": {
+      "icon": { "type": "font-awesome", "name": "image", "color": "#2C3E50" }
+    },
+    "OS_ImageStream": {
+      "icon": { "type": "font-awesome", "name": "images", "color": "#7D3C98" }
     }
   }
 }

@@ -70,6 +70,12 @@ class AssignmentExtractor:
         print(f"    [+] {len(items)} StatefulSets")
         return items
 
+    def extract_imagestreams(self):
+        print("[*] Extracting ImageStreams (all namespaces)...")
+        items = self.client.list_resource("/apis/image.openshift.io/v1/imagestreams")
+        print(f"    [+] {len(items)} ImageStreams")
+        return items
+
     def extract_all(self):
         """Extract all assignment data. Returns a dict."""
         return {
@@ -82,4 +88,5 @@ class AssignmentExtractor:
             "deployments": self.extract_deployments(),
             "daemonsets": self.extract_daemonsets(),
             "statefulsets": self.extract_statefulsets(),
+            "imagestreams": self.extract_imagestreams(),
         }

@@ -124,12 +124,17 @@ class NodeBuilder:
             rules = r.get("rules", []) or []
             is_system = name.startswith("system:")
             agg = r.get("aggregationRule")
-            nodes.append(make_node(name, "OS_ClusterRole", _filter_nulls({
+            labels = _labels(r)
+            props = {
                 "name": name,
                 "isSystem": is_system,
                 "isAggregate": agg is not None,
                 "rule_count": len(rules),
-            })))
+                "aggregate_to_admin": labels.get("rbac.authorization.k8s.io/aggregate-to-admin") == "true",
+                "aggregate_to_edit": labels.get("rbac.authorization.k8s.io/aggregate-to-edit") == "true",
+                "aggregate_to_view": labels.get("rbac.authorization.k8s.io/aggregate-to-view") == "true",
+            }
+            nodes.append(make_node(name, "OS_ClusterRole", _filter_nulls(props)))
         return nodes
 
     # ── Roles ──
@@ -183,15 +188,20 @@ class NodeBuilder:
         return nodes
 
     # ── Namespaces ──
-    def build_namespaces(self, namespaces):
+    def build_namespaces(self, namespaces, networkpolicy_counts=None):
         nodes = []
+        np_counts = networkpolicy_counts or {}
         for ns in namespaces:
             name = _meta(ns).get("name", "")
             status = ns.get("status", {}).get("phase", "")
-            nodes.append(make_node(name, "OS_Namespace", _filter_nulls({
+            labels = _labels(ns)
+            props = {
                 "name": name,
                 "status": status,
-            })))
+                "networkpolicy_count": np_counts.get(name, 0),
+                "pod_security_enforce": labels.get("pod-security.kubernetes.io/enforce", ""),
+            }
+            nodes.append(make_node(name, "OS_Namespace", _filter_nulls(props)))
         return nodes
 
     # ── Nodes ──
@@ -250,6 +260,23 @@ class NodeBuilder:
             name = _meta(p).get("name", "")
             ns = _meta(p).get("namespace", "")
             spec = p.get("spec", {})
+            # Count secrets referenced via env vars
+            secret_env_count = 0
+            secret_env_names = []
+            for c in (spec.get("containers", []) or []):
+                for e in (c.get("env", []) or []):
+                    ref = (e.get("valueFrom") or {}).get("secretKeyRef")
+                    if ref:
+                        secret_env_count += 1
+                        sname = ref.get("name", "")
+                        if sname and sname not in secret_env_names:
+                            secret_env_names.append(sname)
+                for ef in (c.get("envFrom", []) or []):
+                    if ef.get("secretRef"):
+                        secret_env_count += 1
+                        sname = ef["secretRef"].get("name", "")
+                        if sname and sname not in secret_env_names:
+                            secret_env_names.append(sname)
             nodes.append(make_node(uid, "OS_Pod", _filter_nulls({
                 "name": f"{ns}/{name}",
                 "short_name": name,
@@ -260,6 +287,8 @@ class NodeBuilder:
                 "hostPID": spec.get("hostPID", False),
                 "hostIPC": spec.get("hostIPC", False),
                 "status": p.get("status", {}).get("phase", ""),
+                "secret_env_count": secret_env_count,
+                "secret_env_names": json.dumps(secret_env_names) if secret_env_names else "",
             })))
         return nodes
 
@@ -302,9 +331,14 @@ class NodeBuilder:
         for w in webhooks:
             name = _meta(w).get("name", "")
             hooks = w.get("webhooks", []) or []
+            # Collect failurePolicies across all webhook entries
+            policies = [h.get("failurePolicy", "Fail") for h in hooks]
+            has_ignore = any(p == "Ignore" for p in policies)
             nodes.append(make_node(name, "OS_MutatingWebhookConfig", _filter_nulls({
                 "name": name,
                 "webhook_count": len(hooks),
+                "has_failure_policy_ignore": has_ignore,
+                "failure_policies": json.dumps(policies) if policies else "",
             })))
         return nodes
 
@@ -313,8 +347,126 @@ class NodeBuilder:
         for w in webhooks:
             name = _meta(w).get("name", "")
             hooks = w.get("webhooks", []) or []
+            policies = [h.get("failurePolicy", "Fail") for h in hooks]
+            has_ignore = any(p == "Ignore" for p in policies)
             nodes.append(make_node(name, "OS_ValidatingWebhookConfig", _filter_nulls({
                 "name": name,
                 "webhook_count": len(hooks),
+                "has_failure_policy_ignore": has_ignore,
+                "failure_policies": json.dumps(policies) if policies else "",
+            })))
+        return nodes
+
+    # ── Routes ──
+    def build_routes(self, routes):
+        nodes = []
+        for r in routes:
+            uid = _meta(r).get("uid")
+            name = _meta(r).get("name", "")
+            ns = _meta(r).get("namespace", "")
+            spec = r.get("spec", {})
+            tls = spec.get("tls") or {}
+            termination = tls.get("termination", "") if tls else ""
+            insecure_policy = tls.get("insecureEdgeTerminationPolicy", "") if tls else ""
+            has_tls = bool(tls)
+            nodes.append(make_node(uid, "OS_Route", _filter_nulls({
+                "name": f"{ns}/{name}",
+                "short_name": name,
+                "namespace": ns,
+                "host": spec.get("host", ""),
+                "has_tls": has_tls,
+                "tls_termination": termination,
+                "insecure_edge_policy": insecure_policy,
+            })))
+        return nodes
+
+    # ── OAuth Cluster Config ──
+    def build_oauth_config(self, oauth_configs):
+        nodes = []
+        for o in oauth_configs:
+            spec = o.get("spec", {})
+            token_config = spec.get("tokenConfig", {})
+            max_age = token_config.get("accessTokenMaxAgeSeconds", 86400)
+            inactivity = token_config.get("accessTokenInactivityTimeout", "")
+            idps = spec.get("identityProviders", []) or []
+            nodes.append(make_node("oauth::cluster", "OS_OAuthConfig", _filter_nulls({
+                "name": "cluster",
+                "accessTokenMaxAgeSeconds": max_age,
+                "accessTokenInactivityTimeout": inactivity,
+                "identityProviderCount": len(idps),
+                "identityProviders": json.dumps([p.get("name", "") for p in idps]),
+            })))
+        return nodes
+
+    # ── BuildConfigs ──
+    def build_buildconfigs(self, buildconfigs):
+        nodes = []
+        for bc in buildconfigs:
+            uid = _meta(bc).get("uid")
+            name = _meta(bc).get("name", "")
+            ns = _meta(bc).get("namespace", "")
+            spec = bc.get("spec", {})
+            strategy = spec.get("strategy", {})
+            strategy_type = strategy.get("type", "")
+            source = spec.get("source", {})
+            source_type = source.get("type", "")
+            # Check for CVE-2024-7387 indicator: secrets with destinationDir
+            secrets = source.get("secrets", []) or []
+            dest_dirs = [s.get("destinationDir", "") for s in secrets if s.get("destinationDir")]
+            has_path_traversal = any(".." in d for d in dest_dirs)
+            nodes.append(make_node(uid, "OS_BuildConfig", _filter_nulls({
+                "name": f"{ns}/{name}",
+                "short_name": name,
+                "namespace": ns,
+                "strategy_type": strategy_type,
+                "source_type": source_type,
+                "has_path_traversal_risk": has_path_traversal,
+                "secret_destination_dirs": json.dumps(dest_dirs) if dest_dirs else "",
+            })))
+        return nodes
+
+    # ── ClusterImagePolicies ──
+    def build_cluster_image_policies(self, policies):
+        nodes = []
+        for p in policies:
+            name = _meta(p).get("name", "")
+            spec = p.get("spec", {})
+            scopes = spec.get("scopes", []) or []
+            nodes.append(make_node(f"cip::{name}", "OS_ClusterImagePolicy", _filter_nulls({
+                "name": name,
+                "scopes": json.dumps(scopes),
+                "scope_count": len(scopes),
+            })))
+        return nodes
+
+    # ── ImageStreams ──
+    def build_imagestreams(self, imagestreams):
+        nodes = []
+        for i in imagestreams:
+            uid = _meta(i).get("uid")
+            name = _meta(i).get("name", "")
+            ns = _meta(i).get("namespace", "")
+            spec = i.get("spec", {})
+            # Check for SSRF indicators: internal IPs in dockerImageRepository
+            docker_repo = spec.get("dockerImageRepository", "")
+            tags = spec.get("tags", []) or []
+            tag_refs = []
+            has_internal_ref = False
+            for t in tags:
+                from_ref = (t.get("from") or {})
+                ref_name = from_ref.get("name", "")
+                if ref_name:
+                    tag_refs.append(ref_name)
+                    # Check for internal/metadata IPs
+                    for pattern in ["127.0.0.1", "169.254.169.254", "10.", "172.16.", "192.168.", "localhost"]:
+                        if pattern in ref_name:
+                            has_internal_ref = True
+            nodes.append(make_node(uid, "OS_ImageStream", _filter_nulls({
+                "name": f"{ns}/{name}",
+                "short_name": name,
+                "namespace": ns,
+                "dockerImageRepository": docker_repo,
+                "has_internal_reference": has_internal_ref,
+                "tag_count": len(tags),
             })))
         return nodes

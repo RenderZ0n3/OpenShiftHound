@@ -1,6 +1,13 @@
 # Training / reference codebases (not part of OSHound)
 Training/
 
+# Research, lab, and zero-day (private / not part of OSHound tool)
+Zero-Day/
+lab/
+research/
+openshift_oauth_security_research.md
+test_scc_*.py
+
 # Output data
 opengraph_output/
 
@@ -24,7 +31,7 @@ env/
 *.swp
 *.swo
 
-# Claude Code
+# Local config
 .claude/
 .mcp.json
 
@@ -35,8 +42,9 @@ config.yaml
 kubeconfig
 *.pem
 *.key
-lab/Credentials.txt
-lab/pull-secret
+
+# Archives
+*.zip
 
 # CRC installer (large binary)
 crc-windows-amd64.msi

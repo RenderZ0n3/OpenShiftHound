@@ -517,10 +517,140 @@ WORKLOAD_CONTEXT = {
 }
 
 
+MISCONFIGURATION_CONTEXT = {
+    "OS_HasRoute": {
+        "General": "Namespace exposes an OpenShift Route for external ingress.",
+        "AbuseInfo": (
+            "Routes without TLS serve traffic over plaintext HTTP, exposing credentials, "
+            "session tokens, and data to eavesdropping. Routes with insecureEdgeTerminationPolicy: "
+            "Allow serve HTTP alongside HTTPS, enabling downgrade attacks."
+        ),
+        "References": (
+            "Red Hat: https://www.redhat.com/en/blog/encryption-secure-routes-openshift | "
+            "CIS OpenShift Benchmark"
+        ),
+        "RemediationInfo": (
+            "Configure TLS on all routes. Use insecureEdgeTerminationPolicy: Redirect. "
+            "Prefer re-encrypt or passthrough termination for end-to-end encryption."
+        ),
+        "OPSEC": "Route creation is logged in the audit log.",
+    },
+    "OS_UsesSecretEnv": {
+        "General": (
+            "Pod references a Kubernetes Secret via environment variable (secretKeyRef/envFrom). "
+            "CIS Benchmark 5.4.1 recommends volume mounts instead."
+        ),
+        "AbuseInfo": (
+            "Secrets in env vars are exposed via /proc/PID/environ, application crash dumps, "
+            "and error logs. Any RCE in the container immediately reveals all env var secrets. "
+            "Volume-mounted secrets avoid most of these exposure vectors."
+        ),
+        "References": (
+            "CIS Kubernetes Benchmark 5.4.1 | "
+            "OWASP Kubernetes Security Cheat Sheet"
+        ),
+        "RemediationInfo": (
+            "Migrate secret references from env vars to volume mounts. Use CSI secret stores "
+            "for dynamic secret injection."
+        ),
+        "OPSEC": "Secret access via env vars is NOT logged — secrets are injected at pod creation.",
+    },
+    "OS_AggregatesTo": {
+        "General": (
+            "ClusterRole carries an aggregate label that causes its rules to be automatically "
+            "merged into a built-in role (admin/edit/view) by the aggregation controller."
+        ),
+        "AbuseInfo": (
+            "Creating a ClusterRole with aggregate-to-admin label injects arbitrary permissions "
+            "into the admin role cluster-wide. All project admins inherit these permissions. "
+            "The escalate verb check does NOT cover label-based aggregation. "
+            "GKE GCP-2023-047 exploited this exact mechanism."
+        ),
+        "References": (
+            "MITRE ATT&CK: T1548 | "
+            "SentinelOne: Climbing The Ladder Part 2 | "
+            "K8s PR #81199: Escalate verb for aggregation controller"
+        ),
+        "RemediationInfo": (
+            "Audit ClusterRoles with aggregate labels: "
+            "oc get clusterroles -l rbac.authorization.k8s.io/aggregate-to-admin=true. "
+            "Restrict create/update on ClusterRoles to trusted operators."
+        ),
+        "OPSEC": "ClusterRole creation is logged but the aggregation effect is not separately audited.",
+    },
+    "OS_HasOAuthConfig": {
+        "General": "Cluster-level OAuth configuration controlling token lifetimes and identity providers.",
+        "AbuseInfo": (
+            "Excessive token lifetimes (e.g. 365 days) and missing inactivity timeouts create "
+            "large windows for stolen token reuse. NIST AC-2(5) and SC-10 require idle session "
+            "termination."
+        ),
+        "References": (
+            "ComplianceAsCode: oauth_inactivity_timeout | "
+            "CIS OpenShift Benchmark | NIST 800-53 AC-2(5), SC-10"
+        ),
+        "RemediationInfo": (
+            "Set accessTokenInactivityTimeout (minimum 300s). Reduce accessTokenMaxAgeSeconds "
+            "to 86400 (24h) or less. Configure per-OAuthClient timeouts."
+        ),
+        "OPSEC": "OAuth config changes are logged in the audit log.",
+    },
+    "OS_HasBuildConfig": {
+        "General": "Namespace contains an OpenShift BuildConfig definition.",
+        "AbuseInfo": (
+            "BuildConfigs using Docker strategy with Git source are attack surface for "
+            "CVE-2024-7387 (path traversal via destinationDir) and CVE-2024-45496 "
+            "(env injection via .gitconfig). Both are CVSS 9.1+ Critical."
+        ),
+        "References": (
+            "CVE-2024-7387 (CVSS 9.1) | CVE-2024-45496 (CVSS 9.9) | "
+            "RHSA-2024:6705"
+        ),
+        "RemediationInfo": (
+            "Patch to OCP 4.17+. Restrict Docker build strategy. Audit BuildConfig "
+            "source.secrets[].destinationDir for path traversal patterns."
+        ),
+        "OPSEC": "Build creation is logged in the audit log.",
+    },
+    "OS_HasImageStream": {
+        "General": "Namespace contains an OpenShift ImageStream.",
+        "AbuseInfo": (
+            "ImageStreams can be used for SSRF (CVE-2025-14443) by pointing image references "
+            "at internal IPs (127.0.0.1, 169.254.169.254, cluster services). The API server "
+            "makes HTTP requests on the user's behalf without IP validation."
+        ),
+        "References": (
+            "CVE-2025-14443 | "
+            "https://github.com/tuxerrante/openshift-ssrf"
+        ),
+        "RemediationInfo": (
+            "Configure allowedRegistriesForImport in image policy. Apply latest OpenShift patches."
+        ),
+        "OPSEC": "ImageStreamImport requests are logged in the audit log.",
+    },
+    "OS_HasImagePolicy": {
+        "General": "Cluster enforces image signature verification via ClusterImagePolicy.",
+        "AbuseInfo": (
+            "Without ClusterImagePolicy covering all registries, unsigned and potentially "
+            "tampered images can run in the cluster — supply chain attack vector."
+        ),
+        "References": (
+            "NIST 800-190 | Red Hat Sigstore documentation"
+        ),
+        "RemediationInfo": (
+            "Create ClusterImagePolicy objects covering all allowed registries. "
+            "Use cosign/sigstore for image signing."
+        ),
+        "OPSEC": "Image policy violations are logged by the admission controller.",
+    },
+}
+
+
 def get_edge_context(edge_kind):
     """Return the security context dict for an edge kind, or None."""
     for ctx_dict in (RBAC_BINDING_CONTEXT, PERMISSION_VERB_CONTEXT,
-                     SUBRESOURCE_CONTEXT, SCC_CONTEXT, WORKLOAD_CONTEXT):
+                     SUBRESOURCE_CONTEXT, SCC_CONTEXT, WORKLOAD_CONTEXT,
+                     MISCONFIGURATION_CONTEXT):
         if edge_kind in ctx_dict:
             return ctx_dict[edge_kind]
     return None

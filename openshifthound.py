@@ -199,6 +199,11 @@ def augment_node_kinds(graph):
         "OS_RunsOnNode": (None, "OS_Node"),
         "OS_BelongsToCluster": (None, "OS_Cluster"),
         "OS_InNamespace": (None, "OS_Namespace"),
+        "OS_HasRoute": (None, "OS_Route"),
+        "OS_HasOAuthConfig": (None, "OS_OAuthConfig"),
+        "OS_HasBuildConfig": (None, "OS_BuildConfig"),
+        "OS_HasImageStream": (None, "OS_ImageStream"),
+        "OS_HasImagePolicy": (None, "OS_ClusterImagePolicy"),
     }
 
     augmented = 0
@@ -325,7 +330,13 @@ def main():
         graph.add_or_merge_node(n)
 
     # -- Infrastructure nodes --
-    for n in nb.build_namespaces(meta["namespaces"]):
+    # Compute NetworkPolicy counts per namespace
+    np_counts = {}
+    for np in meta.get("networkpolicies", []):
+        ns_name = np.get("metadata", {}).get("namespace", "")
+        np_counts[ns_name] = np_counts.get(ns_name, 0) + 1
+
+    for n in nb.build_namespaces(meta["namespaces"], np_counts):
         graph.add_or_merge_node(n)
     for n in nb.build_nodes(meta["nodes"]):
         graph.add_or_merge_node(n)
@@ -338,12 +349,24 @@ def main():
     for n in nb.build_validating_webhooks(meta["validating_webhooks"]):
         graph.add_or_merge_node(n)
 
+    # -- New infrastructure nodes --
+    for n in nb.build_routes(meta.get("routes", [])):
+        graph.add_or_merge_node(n)
+    for n in nb.build_oauth_config(meta.get("oauth_config", [])):
+        graph.add_or_merge_node(n)
+    for n in nb.build_buildconfigs(meta.get("buildconfigs", [])):
+        graph.add_or_merge_node(n)
+    for n in nb.build_cluster_image_policies(meta.get("cluster_image_policies", [])):
+        graph.add_or_merge_node(n)
+
     # -- Workload nodes --
     for n in nb.build_pods(assign["pods"]):
         graph.add_or_merge_node(n)
     for n in nb.build_deployments(assign["deployments"]):
         graph.add_or_merge_node(n)
     for n in nb.build_secrets(assign["secrets"]):
+        graph.add_or_merge_node(n)
+    for n in nb.build_imagestreams(assign.get("imagestreams", [])):
         graph.add_or_merge_node(n)
 
     print(f"[+] Built {graph.get_node_count()} nodes")
@@ -413,6 +436,34 @@ def main():
 
     # OAuthClient → Cluster
     for e in eb.build_oauthclient_edges(meta["oauthclients"], cluster_id):
+        graph.add_edge_without_validation(e)
+
+    # Route → Namespace
+    for e in eb.build_route_edges(meta.get("routes", [])):
+        graph.add_edge_without_validation(e)
+
+    # OAuthConfig → Cluster
+    for e in eb.build_oauth_config_edges(meta.get("oauth_config", []), cluster_id):
+        graph.add_edge_without_validation(e)
+
+    # BuildConfig → Namespace
+    for e in eb.build_buildconfig_edges(meta.get("buildconfigs", [])):
+        graph.add_edge_without_validation(e)
+
+    # ImageStream → Namespace
+    for e in eb.build_imagestream_edges(assign.get("imagestreams", [])):
+        graph.add_edge_without_validation(e)
+
+    # ClusterImagePolicy → Cluster
+    for e in eb.build_image_policy_edges(meta.get("cluster_image_policies", []), cluster_id):
+        graph.add_edge_without_validation(e)
+
+    # Pod → Secret (env var references, CIS 5.4.1)
+    for e in eb.build_pod_secret_env_edges(assign["pods"], secret_lookup):
+        graph.add_edge_without_validation(e)
+
+    # Aggregated ClusterRole injection edges
+    for e in eb.build_aggregate_clusterrole_edges(meta["clusterroles"]):
         graph.add_edge_without_validation(e)
 
     print(f"[+] Built {graph.get_edge_count()} edges")
