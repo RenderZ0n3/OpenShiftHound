@@ -10,13 +10,17 @@ OSHound extracts identity, RBAC, workload, and infrastructure data from OpenShif
 
 - **Who has access to what** — Users, Groups, ServiceAccounts and their role bindings
 - **Privilege escalation paths** — Escalate/bind verbs, wildcard roles, impersonation, ClusterRole aggregation abuse
-- **Container escape routes** — Privileged SCCs, hostPID, hostNetwork, hostPath
+- **Container escape routes** — Privileged SCCs, hostPID, hostNetwork, hostPath mounts to critical paths
 - **Secret exposure** — Which pods mount which secrets, who can read secrets cluster-wide
+- **ConfigMap credential leaks** — Pods mounting ConfigMaps with password/kubeconfig keys
 - **Lateral movement** — ServiceAccount token theft, pod creation in sensitive namespaces
+- **External attack surface** — Route → Service → Pod → ServiceAccount inbound chains
+- **Persistence mechanisms** — CronJobs running as privileged service accounts
 - **Network segmentation gaps** — Namespaces without NetworkPolicies
 - **Insecure routes** — Routes without TLS termination
 - **OAuth misconfigurations** — Token lifetime and inactivity timeout issues
-- **Supply chain risks** — BuildConfigs, ImageStream SSRF, ClusterImagePolicy coverage
+- **Supply chain risks** — BuildConfigs, ImageStream external registry imports, ClusterImagePolicy coverage
+- **Subresource abuse** — Pod eviction, workload scaling, node status manipulation
 
 ## Quick Start
 
@@ -58,7 +62,7 @@ python register_custom_nodes.py --url http://localhost:8080 -u admin -p <bh-pass
 
 2. Upload the JSON file via BloodHound CE file upload
 
-3. Import the 50 pre-built detection queries:
+3. Import the 55 pre-built detection queries:
 ```bash
 python import_queries.py --url http://localhost:8080 -u admin -p <bh-password>
 ```
@@ -83,6 +87,15 @@ RETURN p
 // Attack path: SA -> Pod -> Secret
 MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod)-[:OS_MountsSecret]->(sec:OS_Secret)
 RETURN p LIMIT 20
+
+// HostPath escape: Pods with writable critical host mounts
+MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod)-[hp:OS_MountsHostPath]->(n:OS_Node)
+WHERE hp.readOnly = false AND hp.isCriticalPath = true
+RETURN p LIMIT 25
+
+// External attack surface: Route -> Service -> Pod -> SA
+MATCH p = (r:OS_Route)-[:OS_RoutesTo]->(svc:OS_Service)-[:OS_SelectsPod]->(pod:OS_Pod)-[:OS_RunsAs]->(sa:OS_ServiceAccount)
+RETURN p LIMIT 25
 ```
 
 ## Architecture
@@ -96,19 +109,20 @@ extractor/
     metadata.py                Extract ClusterRoles, Roles, SCCs, Namespaces, Nodes, Webhooks,
                                Routes, OAuthConfig, BuildConfigs, ImageStreams,
                                ClusterImagePolicies, NetworkPolicies, aggregation labels
-    assignments.py             Extract Users, Groups, SAs, Pods, Secrets, Deployments
+    assignments.py             Extract Users, Groups, SAs, Pods, Secrets, Deployments,
+                               ConfigMaps, CronJobs, Jobs, Services
 
 graph/
-    nodes.py                   23 node types (Cluster, User, Group, SA, ClusterRole, Pod,
-                               Route, OAuthConfig, BuildConfig, ImageStream, etc.)
-    edges.py                   39+ edge types with structural properties
+    nodes.py                   24 node types (Cluster, User, Group, SA, ClusterRole, Pod,
+                               Route, Service, ConfigMap, CronJob, Job, ImageStream, etc.)
+    edges.py                   44 edge types with structural properties
     security_context.py        AbuseInfo, OPSEC, MITRE ATT&CK reference documentation
     osgraph.py                 OSGraph(OpenGraph) with deduplication and summary
 
-oshound_queries.json           50 Cypher detection queries for BloodHound CE
+oshound_queries.json           55 Cypher detection queries for BloodHound CE
 import_queries.py              Upload queries to BloodHound CE saved queries
 register_custom_nodes.py       Register OS_* node icons in BloodHound CE
-bh-oshound-custom-nodes.json   Font Awesome icon definitions for 23 node types
+bh-oshound-custom-nodes.json   Font Awesome icon definitions for 24 node types
 ```
 
 ## Node Types
@@ -130,6 +144,10 @@ bh-oshound-custom-nodes.json   Font Awesome icon definitions for 23 node types
 | `OS_Pod` | Running pod |
 | `OS_Deployment` | Deployment/DaemonSet/StatefulSet |
 | `OS_Secret` | Secret (metadata only, no values collected) |
+| `OS_ConfigMap` | ConfigMap (key names only, no values collected) |
+| `OS_CronJob` | Scheduled pod execution (persistence vector) |
+| `OS_Job` | One-shot pod execution |
+| `OS_Service` | Kubernetes service (ClusterIP/NodePort/LoadBalancer) |
 | `OS_OAuthClient` | OpenShift OAuth client |
 | `OS_MutatingWebhookConfig` | Mutating admission webhook |
 | `OS_ValidatingWebhookConfig` | Validating admission webhook |
@@ -139,9 +157,9 @@ bh-oshound-custom-nodes.json   Font Awesome icon definitions for 23 node types
 | `OS_ClusterImagePolicy` | Cluster image signature policy |
 | `OS_ImageStream` | Image stream (with SSRF risk indicators) |
 
-## Detection Queries (50 Total)
+## Detection Queries (55 Total)
 
-OSHound ships with 50 pre-built Cypher queries organized into three categories:
+OSHound ships with 55 pre-built Cypher queries organized into three categories:
 
 ### Tier Zero Detections (T0-R01 through T0-R32)
 
@@ -177,7 +195,7 @@ OSHound ships with 50 pre-built Cypher queries organized into three categories:
 | 31 | ClusterImagePolicy | Image signature verification coverage |
 | 32 | Secret Env Vars | Pods leaking secrets via environment variables |
 
-### Attack Path Queries
+### Attack Path Queries (17)
 
 - RBAC Chain: Subject -> ClusterRoleBinding -> ClusterRole -> Permissions
 - ServiceAccount -> Pod -> Node mapping
@@ -189,11 +207,29 @@ OSHound ships with 50 pre-built Cypher queries organized into three categories:
 - Aggregation Privilege Escalation chains
 - Route -> Secret Exposure via plaintext
 - Webhook Bypass -> Unrestricted API access
+- HostPath Critical Mounts (writable /, /etc, docker.sock)
+- HostPath All Mounts
+- Privileged Pods with SA Token Automount
+- SYS_ADMIN Capability Pods
+- ConfigMap Credential Exposure (password/kubeconfig keys)
+- CronJob Persistence (privileged SA + SCC chains)
+- External Attack Surface (Route -> Service -> Pod -> SA)
 
-### Overview Queries
+### Overview Queries (14)
 
 - Graph Statistics (node/edge type counts)
 - Security Posture Dashboard (OAuth + routes + aggregation)
+- SCC Dangerous Capabilities (SYS_ADMIN/ALL)
+- Namespace PSA Enforcement Gaps
+- Namespaces with run-level (SCC/quota bypass)
+- Routes and TLS Status
+- ImageStreams from External Registries
+- CronJob Schedule Overview
+- Webhooks with failurePolicy:Ignore
+- Jobs in System Namespaces
+- Pod Eviction Permissions
+- Workload Scaling Permissions
+- Node Status Manipulation Permissions
 
 ## Minimum Permissions
 
