@@ -52,6 +52,31 @@ class AssignmentExtractor:
         print(f"    [+] {len(items)} Secrets (metadata only)")
         return items
 
+    def extract_configmaps_metadata(self):
+        """Extract ConfigMap metadata only — key names, NEVER values."""
+        print("[*] Extracting ConfigMaps (metadata only, all namespaces)...")
+        items = self.client.list_resource("/api/v1/configmaps")
+        # Strip data values, keep only key names
+        for item in items:
+            data = item.get("data", {}) or {}
+            item["_data_keys"] = list(data.keys())
+            item.pop("data", None)
+            item.pop("binaryData", None)
+        print(f"    [+] {len(items)} ConfigMaps (metadata only)")
+        return items
+
+    def extract_cronjobs(self):
+        print("[*] Extracting CronJobs (all namespaces)...")
+        items = self.client.list_resource("/apis/batch/v1/cronjobs")
+        print(f"    [+] {len(items)} CronJobs")
+        return items
+
+    def extract_jobs(self):
+        print("[*] Extracting Jobs (all namespaces)...")
+        items = self.client.list_resource("/apis/batch/v1/jobs")
+        print(f"    [+] {len(items)} Jobs")
+        return items
+
     def extract_deployments(self):
         print("[*] Extracting Deployments (all namespaces)...")
         items = self.client.list_resource("/apis/apps/v1/deployments")
@@ -70,12 +95,6 @@ class AssignmentExtractor:
         print(f"    [+] {len(items)} StatefulSets")
         return items
 
-    def extract_imagestreams(self):
-        print("[*] Extracting ImageStreams (all namespaces)...")
-        items = self.client.list_resource("/apis/image.openshift.io/v1/imagestreams")
-        print(f"    [+] {len(items)} ImageStreams")
-        return items
-
     def extract_all(self):
         """Extract all assignment data. Returns a dict."""
         return {
@@ -85,8 +104,10 @@ class AssignmentExtractor:
             "serviceaccounts": self.extract_serviceaccounts(),
             "pods": self.extract_pods(),
             "secrets": self.extract_secrets_metadata(),
+            "configmaps": self.extract_configmaps_metadata(),
+            "cronjobs": self.extract_cronjobs(),
+            "jobs": self.extract_jobs(),
             "deployments": self.extract_deployments(),
             "daemonsets": self.extract_daemonsets(),
             "statefulsets": self.extract_statefulsets(),
-            "imagestreams": self.extract_imagestreams(),
         }

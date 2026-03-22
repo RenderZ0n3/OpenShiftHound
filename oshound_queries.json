@@ -165,88 +165,113 @@
         "query": "MATCH p = (s)-[:OS_HasClusterRoleBinding]->(cr:OS_ClusterRole) RETURN p LIMIT 50"
     },
     {
-        "name": "[T0-R22] Aggregated ClusterRole Injection",
-        "description": "ClusterRoles with aggregate-to-admin/edit/view labels that auto-inject rules into built-in roles. Attackers can escalate privileges by creating a labeled ClusterRole.",
-        "query": "MATCH p = (cr:OS_ClusterRole)-[:OS_AggregatesTo]->(target:OS_ClusterRole) RETURN p"
+        "name": "[Attack Path] Aggregation Escalation - Full Chain",
+        "description": "Full chain: source ClusterRoles that aggregate into admin/edit/view, and subjects bound to those aggregate roles who inherit injected rules.",
+        "query": "MATCH p = (source:OS_ClusterRole)-[:OS_AggregatesInto]->(agg:OS_ClusterRole {isAggregate: true})<-[:OS_HasClusterRoleBinding|OS_HasRoleBindingToClusterRole]-(victim) RETURN p LIMIT 25"
     },
     {
-        "name": "[T0-R23] Subjects Who Can Create Aggregated ClusterRoles",
-        "description": "Subjects that can create ClusterRoles — they can inject rules into admin/edit/view via aggregation labels. Critical privilege escalation vector.",
-        "query": "MATCH p = (s)-[:OS_HasClusterRoleBinding]->(cr:OS_ClusterRole)-[e:OS_CanCreate]->(target) WHERE e.resource = 'clusterroles' AND e.namespace = '' RETURN p LIMIT 25"
-    },
-    {
-        "name": "[T0-R24] Webhook failurePolicy:Ignore",
-        "description": "Admission webhooks with failurePolicy:Ignore. If the webhook is down, API requests bypass validation silently — attacker can DoS the webhook to disable policy enforcement.",
-        "query": "MATCH p = (c:OS_Cluster)<-[:OS_BelongsToCluster]-(w) WHERE (w:OS_ValidatingWebhookConfig OR w:OS_MutatingWebhookConfig) AND w.has_failure_policy_ignore = true RETURN p"
-    },
-    {
-        "name": "[T0-R25] Insecure Routes (No TLS)",
-        "description": "Routes without TLS termination. Traffic is sent in plaintext — credentials, tokens, and API data can be intercepted on the wire.",
-        "query": "MATCH p = (ns:OS_Namespace)-[:OS_HasRoute]->(r:OS_Route) WHERE r.has_tls = false RETURN p"
-    },
-    {
-        "name": "[T0-R26] Namespaces Without NetworkPolicy",
-        "description": "Namespaces with zero NetworkPolicies. All pod-to-pod traffic is unrestricted — lateral movement is trivial after initial compromise.",
-        "query": "MATCH p = (ns:OS_Namespace)-[:OS_BelongsToCluster]->(c:OS_Cluster) WHERE ns.networkpolicy_count = 0 AND NOT ns.name STARTS WITH 'OPENSHIFT-' AND NOT ns.name IN ['DEFAULT', 'KUBE-SYSTEM', 'KUBE-PUBLIC', 'KUBE-NODE-LEASE'] RETURN p"
-    },
-    {
-        "name": "[T0-R27] All Namespaces Without NetworkPolicy (Including System)",
-        "description": "All namespaces with zero NetworkPolicies including system namespaces. Complete network segmentation gap view.",
-        "query": "MATCH p = (ns:OS_Namespace)-[:OS_BelongsToCluster]->(c:OS_Cluster) WHERE ns.networkpolicy_count = 0 RETURN p"
-    },
-    {
-        "name": "[T0-R28] OAuth Token Max Age Misconfiguration",
-        "description": "OAuth config with excessively long token lifetime (>24h) or missing inactivity timeout. Stolen tokens remain valid for extended periods.",
-        "query": "MATCH p = (c:OS_Cluster)-[:OS_HasOAuthConfig]->(o:OS_OAuthConfig) WHERE o.accessTokenMaxAgeSeconds > 86400 OR o.accessTokenInactivityTimeout = '' RETURN p"
-    },
-    {
-        "name": "[T0-R29] ImageStream SSRF Risk (CVE-2025-14443)",
-        "description": "ImageStreams with internal registry references. May be exploitable for SSRF to scan internal networks or access metadata services.",
-        "query": "MATCH p = (ns:OS_Namespace)-[:OS_HasImageStream]->(i:OS_ImageStream) WHERE i.has_internal_reference = true RETURN p"
-    },
-    {
-        "name": "[T0-R30] BuildConfig Attack Surface",
-        "description": "All BuildConfigs with their strategy types. Docker strategy builds can execute arbitrary code during image build. Source strategy with Git can be manipulated via repo compromise.",
-        "query": "MATCH p = (ns:OS_Namespace)-[:OS_HasBuildConfig]->(b:OS_BuildConfig) RETURN p"
-    },
-    {
-        "name": "[T0-R31] ClusterImagePolicy Coverage",
-        "description": "ClusterImagePolicies and their scope. If no policy exists or scope is narrow, unsigned/untrusted images can run in the cluster.",
-        "query": "MATCH p = (c:OS_Cluster)-[:OS_HasImagePolicy]->(pol:OS_ClusterImagePolicy) RETURN p"
-    },
-    {
-        "name": "[T0-R32] Pods Using Secrets via Environment Variables",
-        "description": "Pods that reference secrets through env vars instead of volume mounts. Secrets in env vars leak into logs, crash dumps, and child processes.",
-        "query": "MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod) WHERE pod.secret_env_count > 0 RETURN p LIMIT 25"
-    },
-    {
-        "name": "[Attack Path] Aggregation Privilege Escalation Chain",
-        "description": "Full attack path: Subject who can create ClusterRoles -> creates aggregated CR -> injects into admin/edit/view -> all subjects bound to those roles get escalated permissions.",
+        "name": "[Attack Path] Aggregation Escalation - Injectors",
+        "description": "Subjects who can create ClusterRoles cluster-wide. They can inject rules into aggregate roles (admin/edit/view) via label selectors.",
         "query": "MATCH p = (creator)-[:OS_HasClusterRoleBinding]->(cr:OS_ClusterRole)-[e:OS_CanCreate]->(target) WHERE e.resource = 'clusterroles' AND e.namespace = '' RETURN p LIMIT 20"
     },
     {
-        "name": "[Attack Path] Route -> Secret Exposure via Plaintext",
-        "description": "Insecure routes in namespaces that also contain secrets. Plaintext traffic may expose secret data used by applications in the same namespace.",
-        "query": "MATCH p = (ns:OS_Namespace)-[:OS_HasRoute]->(r:OS_Route) WHERE r.has_tls = false RETURN p LIMIT 15"
+        "name": "[Attack Path] Aggregation Escalation - Victims",
+        "description": "All subjects bound to aggregate ClusterRoles (admin/edit/view). These subjects inherit any rules injected via aggregation labels.",
+        "query": "MATCH p = (victim)-[:OS_HasClusterRoleBinding|OS_HasRoleBindingToClusterRole]->(aggRole:OS_ClusterRole {isAggregate: true}) RETURN p LIMIT 25"
     },
     {
-        "name": "[Attack Path] Webhook Bypass -> Unrestricted API Access",
-        "description": "If a webhook has failurePolicy:Ignore, an attacker who can DoS the webhook endpoint gains unrestricted API access. Shows subjects who can delete/update webhook endpoints.",
-        "query": "MATCH p = (s)-[:OS_HasClusterRoleBinding]->(cr:OS_ClusterRole)-[e:OS_CanUpdate|OS_CanDelete|OS_CanPatch]->(target) WHERE e.resource IN ['validatingwebhookconfigurations', 'mutatingwebhookconfigurations'] RETURN p LIMIT 15"
+        "name": "[Attack Path] HostPath - Critical Writable Mounts",
+        "description": "Pods with writable hostPath mounts to critical paths (/, /etc, container runtime sockets, kubelet dir). Direct container escape risk.",
+        "query": "MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod)-[hp:OS_MountsHostPath]->(n:OS_Node) WHERE hp.readOnly = false AND hp.isCriticalPath = true RETURN p LIMIT 25"
     },
     {
-        "name": "[Overview] All Routes",
-        "description": "All routes with TLS status. Shows network exposure points for the cluster.",
-        "query": "MATCH p = (ns:OS_Namespace)-[:OS_HasRoute]->(r:OS_Route) RETURN p"
+        "name": "[Attack Path] HostPath - All Mounts",
+        "description": "All pods with hostPath volume mounts. Shows filesystem access from containers to host nodes.",
+        "query": "MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod)-[hp:OS_MountsHostPath]->(n:OS_Node) RETURN p LIMIT 25"
     },
     {
-        "name": "[Overview] All ImageStreams",
-        "description": "All ImageStreams showing internal reference status for SSRF risk assessment.",
-        "query": "MATCH p = (ns:OS_Namespace)-[:OS_HasImageStream]->(i:OS_ImageStream) RETURN p LIMIT 50"
+        "name": "[Attack Path] Privileged Pods with SA Tokens",
+        "description": "Pods running as privileged with automountServiceAccountToken enabled. Container escape + API access.",
+        "query": "MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod)-[:OS_RunsOnNode]->(n:OS_Node) WHERE pod.privileged = true AND pod.automountServiceAccountToken = true RETURN p LIMIT 25"
     },
     {
-        "name": "[Overview] Security Posture Dashboard",
-        "description": "Aggregate security posture: insecure routes, missing NetworkPolicies, webhook bypasses, OAuth issues, and aggregation risks in one view.",
-        "query": "MATCH p = (c:OS_Cluster)-[:OS_HasOAuthConfig]->(o:OS_OAuthConfig) RETURN p UNION MATCH p = (ns:OS_Namespace)-[:OS_HasRoute]->(r:OS_Route) WHERE r.has_tls = false RETURN p UNION MATCH p = (cr:OS_ClusterRole)-[:OS_AggregatesTo]->(target:OS_ClusterRole) RETURN p LIMIT 10"
+        "name": "[Attack Path] Pods with SYS_ADMIN Capability",
+        "description": "Pods with SYS_ADMIN capability added. Enables cgroup escape even without privileged: true.",
+        "query": "MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod)-[:OS_RunsOnNode]->(n:OS_Node) WHERE pod.capabilities_add CONTAINS 'SYS_ADMIN' RETURN p LIMIT 25"
+    },
+    {
+        "name": "[Attack Path] ConfigMap Credential Exposure",
+        "description": "Pods mounting ConfigMaps whose key names suggest credentials (password, token, key, kubeconfig).",
+        "query": "MATCH p = (sa:OS_ServiceAccount)<-[:OS_RunsAs]-(pod:OS_Pod)-[:OS_MountsConfigMap]->(cm:OS_ConfigMap) WHERE cm.data_keys CONTAINS 'password' OR cm.data_keys CONTAINS 'token' OR cm.data_keys CONTAINS 'kubeconfig' OR cm.data_keys CONTAINS 'credentials' RETURN p LIMIT 25"
+    },
+    {
+        "name": "[Attack Path] CronJob Persistence - Privileged SAs",
+        "description": "CronJobs running as service accounts with ClusterRoleBindings. Persistent backdoor via scheduled execution.",
+        "query": "MATCH p = (cj:OS_CronJob)-[:OS_SchedulesAs]->(sa:OS_ServiceAccount)-[:OS_HasClusterRoleBinding]->(role) RETURN p LIMIT 25"
+    },
+    {
+        "name": "[Attack Path] CronJob - Privileged SCC Chain",
+        "description": "CronJobs whose SA can use the privileged SCC. Scheduled container escape.",
+        "query": "MATCH p = (cj:OS_CronJob)-[:OS_SchedulesAs]->(sa:OS_ServiceAccount)-[:OS_CanUseSCC]->(scc:OS_SCC) WHERE scc.objectid = 'PRIVILEGED' RETURN p LIMIT 25"
+    },
+    {
+        "name": "[Attack Path] External Attack Surface - Route to SA",
+        "description": "Full inbound chain: Route -> Service -> Pod -> SA. Shows what an external attacker reaches.",
+        "query": "MATCH p = (r:OS_Route)-[:OS_RoutesTo]->(svc:OS_Service)-[:OS_SelectsPod]->(pod:OS_Pod)-[:OS_RunsAs]->(sa:OS_ServiceAccount) RETURN p LIMIT 25"
+    },
+    {
+        "name": "[Attack Path] Jobs in System Namespaces",
+        "description": "Jobs running in system namespaces (kube-*, openshift-*) with elevated SAs. CVE-2025-10725 pattern.",
+        "query": "MATCH p = (j:OS_Job)-[:OS_RunsAs]->(sa:OS_ServiceAccount)-[:OS_HasClusterRoleBinding]->(role) WHERE j.namespace STARTS WITH 'kube-' OR j.namespace STARTS WITH 'openshift-' RETURN p LIMIT 25"
+    },
+    {
+        "name": "[T0-R22] Pod Eviction Permissions",
+        "description": "ClusterRoles that can evict pods cluster-wide via pods/eviction. Enables workload disruption without delete permissions.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[e:OS_CanEvictPods]->(target) WHERE e.namespace = '' RETURN p LIMIT 15"
+    },
+    {
+        "name": "[T0-R23] Workload Scaling Permissions",
+        "description": "ClusterRoles that can scale deployments/replicasets/statefulsets. Scale to 0 = denial of service.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[e:OS_CanScaleWorkload]->(target) WHERE e.namespace = '' RETURN p LIMIT 15"
+    },
+    {
+        "name": "[T0-R24] Node Status Manipulation",
+        "description": "ClusterRoles that can update/patch node status. Can mark nodes NotReady to disrupt scheduling.",
+        "query": "MATCH p = (n:OS_ClusterRole)-[e:OS_CanManageNodeStatus]->(target) WHERE e.namespace = '' RETURN p LIMIT 15"
+    },
+    {
+        "name": "[Overview] SCCs with Dangerous Capabilities",
+        "description": "SCCs that allow dangerous capabilities (*, SYS_ADMIN, ALL, NET_ADMIN) and subjects assigned to them.",
+        "query": "MATCH p = (n)-[:OS_CanUseSCC]->(scc:OS_SCC) WHERE scc.allowedCapabilities CONTAINS '*' OR scc.allowedCapabilities CONTAINS 'SYS_ADMIN' OR scc.allowedCapabilities CONTAINS 'ALL' OR scc.allowedCapabilities CONTAINS 'NET_ADMIN' RETURN p LIMIT 25"
+    },
+    {
+        "name": "[Overview] Namespaces Without PSA Enforcement",
+        "description": "Namespaces with no Pod Security Admission enforcement or set to privileged. Unrestricted pod creation.",
+        "query": "MATCH p = (ns:OS_Namespace)-[]->(c:OS_Cluster) WHERE ns.psa_enforce = '' OR ns.psa_enforce = 'privileged' RETURN p LIMIT 50"
+    },
+    {
+        "name": "[Overview] Namespaces with Run-Level (SCC Bypass)",
+        "description": "Namespaces with openshift.io/run-level label set. Pods in these namespaces bypass SCC and quota enforcement.",
+        "query": "MATCH p = (ns:OS_Namespace)-[]->(c:OS_Cluster) WHERE ns.runLevel <> '' RETURN p LIMIT 25"
+    },
+    {
+        "name": "[Overview] All Routes (External Attack Surface)",
+        "description": "All OpenShift Routes and the Services they expose. The cluster's external attack surface.",
+        "query": "MATCH p = (r:OS_Route)-[:OS_RoutesTo]->(svc:OS_Service) RETURN p LIMIT 50"
+    },
+    {
+        "name": "[Overview] ImageStreams from External Registries",
+        "description": "ImageStreams importing from external registries. Supply chain risk from external image sources.",
+        "query": "MATCH p = (img:OS_ImageStream)-[:OS_ImportsImage]->(c:OS_Cluster) RETURN p LIMIT 25"
+    },
+    {
+        "name": "[Overview] All CronJobs and Their SAs",
+        "description": "All CronJobs mapped to their service accounts. Shows scheduled execution identity.",
+        "query": "MATCH p = (cj:OS_CronJob)-[:OS_SchedulesAs]->(sa:OS_ServiceAccount) RETURN p LIMIT 25"
+    },
+    {
+        "name": "[Overview] Webhooks with failurePolicy Ignore",
+        "description": "Admission webhooks that fail open (failurePolicy: Ignore). Bypassed when webhook is unreachable.",
+        "query": "MATCH (w) WHERE (w:OS_MutatingWebhookConfig OR w:OS_ValidatingWebhookConfig) AND w.failurePolicy_ignore = true RETURN w LIMIT 25"
     }
 ]

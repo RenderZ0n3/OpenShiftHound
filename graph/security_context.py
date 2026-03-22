@@ -407,6 +407,55 @@ SUBRESOURCE_CONTEXT = {
             "significant audit gap."
         ),
     },
+    "OS_CanEvictPods": {
+        "General": (
+            "Grants the ability to evict pods via the pods/eviction subresource. "
+            "This works even without delete permission on pods."
+        ),
+        "AbuseInfo": (
+            "Pod eviction enables denial of service and workload manipulation. An attacker "
+            "can evict pods to trigger rescheduling on different nodes, disrupt services, or "
+            "force pods off a node to enable node-level attacks. Combined with node drain, "
+            "this can isolate workloads."
+        ),
+        "References": (
+            "K8s Docs: https://kubernetes.io/docs/concepts/scheduling-eviction/api-eviction/"
+        ),
+        "RemediationInfo": "Restrict pods/eviction to system controllers and cluster-admin only.",
+        "OPSEC": "Eviction events are logged in the audit log as CREATE on pods/eviction.",
+    },
+    "OS_CanScaleWorkload": {
+        "General": (
+            "Grants the ability to scale deployments, replicasets, or statefulsets via the "
+            "/scale subresource without full update permissions on the workload."
+        ),
+        "AbuseInfo": (
+            "Scale to 0 replicas = denial of service. Scale up = resource exhaustion, "
+            "potentially preempting other pods. An attacker can silently shut down "
+            "monitoring or security workloads by scaling them to zero."
+        ),
+        "References": (
+            "K8s Docs: https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#scaling-a-deployment"
+        ),
+        "RemediationInfo": "Restrict scale permissions. Monitor for unexpected replica count changes.",
+        "OPSEC": "Scale operations are logged as UPDATE/PATCH on the /scale subresource.",
+    },
+    "OS_CanManageNodeStatus": {
+        "General": (
+            "Grants the ability to update node status (conditions, addresses, capacity) "
+            "without full node access."
+        ),
+        "AbuseInfo": (
+            "An attacker can mark nodes as NotReady to trigger pod eviction and rescheduling. "
+            "Can fake node conditions to manipulate the scheduler. Combined with node taints, "
+            "can redirect workloads to attacker-controlled nodes."
+        ),
+        "References": (
+            "K8s Docs: https://kubernetes.io/docs/reference/node/node-status/"
+        ),
+        "RemediationInfo": "Only kubelet and system controllers should have nodes/status access.",
+        "OPSEC": "Node status updates are logged but are frequent from kubelet — may blend in.",
+    },
     "OS_CanInjectEphemeral": {
         "General": (
             "Grants the ability to inject ephemeral debug containers into running pods via "
@@ -517,131 +566,208 @@ WORKLOAD_CONTEXT = {
 }
 
 
-MISCONFIGURATION_CONTEXT = {
-    "OS_HasRoute": {
-        "General": "Namespace exposes an OpenShift Route for external ingress.",
-        "AbuseInfo": (
-            "Routes without TLS serve traffic over plaintext HTTP, exposing credentials, "
-            "session tokens, and data to eavesdropping. Routes with insecureEdgeTerminationPolicy: "
-            "Allow serve HTTP alongside HTTPS, enabling downgrade attacks."
-        ),
-        "References": (
-            "Red Hat: https://www.redhat.com/en/blog/encryption-secure-routes-openshift | "
-            "CIS OpenShift Benchmark"
-        ),
-        "RemediationInfo": (
-            "Configure TLS on all routes. Use insecureEdgeTerminationPolicy: Redirect. "
-            "Prefer re-encrypt or passthrough termination for end-to-end encryption."
-        ),
-        "OPSEC": "Route creation is logged in the audit log.",
-    },
-    "OS_UsesSecretEnv": {
+HOSTPATH_CONTEXT = {
+    "OS_MountsHostPath": {
         "General": (
-            "Pod references a Kubernetes Secret via environment variable (secretKeyRef/envFrom). "
-            "CIS Benchmark 5.4.1 recommends volume mounts instead."
+            "Pod mounts a host filesystem path into the container via hostPath volume. "
+            "This gives the container direct access to the node's filesystem at the "
+            "specified path. Bishop Fox Bad Pod #4."
         ),
         "AbuseInfo": (
-            "Secrets in env vars are exposed via /proc/PID/environ, application crash dumps, "
-            "and error logs. Any RCE in the container immediately reveals all env var secrets. "
-            "Volume-mounted secrets avoid most of these exposure vectors."
+            "A writable hostPath mount to / gives full node filesystem access — equivalent "
+            "to root on the host. An attacker can read /etc/shadow, write SSH keys, modify "
+            "kubelet configs, or access container runtime sockets (/var/run/crio/crio.sock, "
+            "/var/run/docker.sock) for container escape. Even read-only mounts to /var/lib/kubelet "
+            "expose SA tokens for all pods on the node."
         ),
         "References": (
-            "CIS Kubernetes Benchmark 5.4.1 | "
-            "OWASP Kubernetes Security Cheat Sheet"
+            "MITRE ATT&CK: T1611 - Escape to Host | "
+            "Bishop Fox Bad Pods: https://bishopfox.com/blog/kubernetes-pod-privilege-escalation | "
+            "K8s Docs: https://kubernetes.io/docs/concepts/storage/volumes/#hostpath"
         ),
         "RemediationInfo": (
-            "Migrate secret references from env vars to volume mounts. Use CSI secret stores "
-            "for dynamic secret injection."
+            "Avoid hostPath volumes entirely. Use PersistentVolumes with CSI drivers instead. "
+            "If unavoidable, restrict to read-only and the narrowest path possible. "
+            "Enforce via SCC (volumes: ['configMap', 'secret', 'emptyDir', 'projected'] — no 'hostPath'). "
+            "Use restricted-v2 SCC which blocks hostPath by default."
         ),
-        "OPSEC": "Secret access via env vars is NOT logged — secrets are injected at pod creation.",
+        "OPSEC": (
+            "hostPath mounts are visible in the pod spec at creation time in the audit log. "
+            "Filesystem operations within the hostPath mount are NOT logged by Kubernetes — "
+            "they are direct kernel-level file I/O on the node."
+        ),
     },
-    "OS_AggregatesTo": {
+}
+
+CONFIGMAP_CONTEXT = {
+    "OS_MountsConfigMap": {
         "General": (
-            "ClusterRole carries an aggregate label that causes its rules to be automatically "
-            "merged into a built-in role (admin/edit/view) by the aggregation controller."
+            "Pod mounts this ConfigMap as a volume or injects it via envFrom. "
+            "ConfigMap data is available as files or environment variables inside the container."
         ),
         "AbuseInfo": (
-            "Creating a ClusterRole with aggregate-to-admin label injects arbitrary permissions "
-            "into the admin role cluster-wide. All project admins inherit these permissions. "
-            "The escalate verb check does NOT cover label-based aggregation. "
-            "GKE GCP-2023-047 exploited this exact mechanism."
+            "ConfigMaps frequently contain credentials that developers wrongly assumed were "
+            "non-sensitive: database connection strings, API keys, kubeconfig files, TLS configs. "
+            "Compromising a pod that mounts a ConfigMap exposes all its data. Unlike Secrets, "
+            "ConfigMaps are not encrypted at rest by default."
         ),
         "References": (
-            "MITRE ATT&CK: T1548 | "
-            "SentinelOne: Climbing The Ladder Part 2 | "
-            "K8s PR #81199: Escalate verb for aggregation controller"
+            "MITRE ATT&CK: T1552 - Unsecured Credentials | "
+            "K8s Docs: https://kubernetes.io/docs/concepts/configuration/configmap/"
         ),
         "RemediationInfo": (
-            "Audit ClusterRoles with aggregate labels: "
-            "oc get clusterroles -l rbac.authorization.k8s.io/aggregate-to-admin=true. "
-            "Restrict create/update on ClusterRoles to trusted operators."
+            "Never store sensitive data in ConfigMaps — use Secrets instead. Audit ConfigMap "
+            "key names for patterns like 'password', 'token', 'key', 'kubeconfig'. "
+            "Mount only required keys, not entire ConfigMaps."
         ),
-        "OPSEC": "ClusterRole creation is logged but the aggregation effect is not separately audited.",
+        "OPSEC": (
+            "ConfigMap reads via mounted volumes are NOT logged in the audit log. "
+            "Only the pod creation event shows the ConfigMap reference."
+        ),
     },
-    "OS_HasOAuthConfig": {
-        "General": "Cluster-level OAuth configuration controlling token lifetimes and identity providers.",
+}
+
+CRONJOB_CONTEXT = {
+    "OS_SchedulesAs": {
+        "General": (
+            "CronJob creates pods on a schedule under this ServiceAccount's identity. "
+            "The SA's permissions are inherited by every pod the CronJob spawns."
+        ),
         "AbuseInfo": (
-            "Excessive token lifetimes (e.g. 365 days) and missing inactivity timeouts create "
-            "large windows for stolen token reuse. NIST AC-2(5) and SC-10 require idle session "
-            "termination."
+            "CronJobs are persistent backdoors. An attacker who creates a CronJob with a "
+            "privileged SA gets recurring code execution. Even if the initial compromise is "
+            "detected and the attacker's access revoked, the CronJob continues running. "
+            "CronJobs can also be set to non-suspend with very frequent schedules for "
+            "near-continuous execution."
         ),
         "References": (
-            "ComplianceAsCode: oauth_inactivity_timeout | "
-            "CIS OpenShift Benchmark | NIST 800-53 AC-2(5), SC-10"
+            "MITRE ATT&CK: T1053.007 - Scheduled Task/Job: Container Orchestration Job | "
+            "K8s Docs: https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/"
         ),
         "RemediationInfo": (
-            "Set accessTokenInactivityTimeout (minimum 300s). Reduce accessTokenMaxAgeSeconds "
-            "to 86400 (24h) or less. Configure per-OAuthClient timeouts."
+            "Audit all CronJobs: oc get cronjobs -A. Review SA assignments — CronJobs should "
+            "use minimal-privilege SAs. Monitor for new CronJob creation in the audit log."
         ),
-        "OPSEC": "OAuth config changes are logged in the audit log.",
+        "OPSEC": (
+            "CronJob creation is logged, but individual Job/Pod creation by the CronJob controller "
+            "appears as system:serviceaccount:kube-system:cronjob-controller — not the original creator."
+        ),
     },
-    "OS_HasBuildConfig": {
-        "General": "Namespace contains an OpenShift BuildConfig definition.",
+}
+
+ROUTE_SERVICE_CONTEXT = {
+    "OS_RoutesTo": {
+        "General": (
+            "OpenShift Route exposes this Service externally via a hostname. "
+            "Traffic from the internet reaches the Service through the HAProxy router."
+        ),
         "AbuseInfo": (
-            "BuildConfigs using Docker strategy with Git source are attack surface for "
-            "CVE-2024-7387 (path traversal via destinationDir) and CVE-2024-45496 "
-            "(env injection via .gitconfig). Both are CVSS 9.1+ Critical."
+            "Routes define the external attack surface. An attacker can enumerate all Routes "
+            "to find externally accessible services. Routes with insecureEdgeTerminationPolicy: Allow "
+            "accept HTTP traffic (no TLS). Routes with passthrough TLS terminate at the pod, "
+            "meaning the pod controls the certificate."
         ),
         "References": (
-            "CVE-2024-7387 (CVSS 9.1) | CVE-2024-45496 (CVSS 9.9) | "
-            "RHSA-2024:6705"
+            "MITRE ATT&CK: T1190 - Exploit Public-Facing Application | "
+            "OpenShift Docs: https://docs.openshift.com/container-platform/latest/networking/routes/route-configuration.html"
         ),
         "RemediationInfo": (
-            "Patch to OCP 4.17+. Restrict Docker build strategy. Audit BuildConfig "
-            "source.secrets[].destinationDir for path traversal patterns."
+            "Enforce TLS on all Routes. Set insecureEdgeTerminationPolicy: Redirect. "
+            "Review which services are exposed externally — minimize the attack surface."
         ),
-        "OPSEC": "Build creation is logged in the audit log.",
+        "OPSEC": "Route creation is logged. External traffic to routes is logged by the HAProxy router.",
     },
-    "OS_HasImageStream": {
-        "General": "Namespace contains an OpenShift ImageStream.",
+    "OS_SelectsPod": {
+        "General": (
+            "Service selects this Pod via label matching. Traffic sent to the Service is "
+            "load-balanced to selected Pods."
+        ),
         "AbuseInfo": (
-            "ImageStreams can be used for SSRF (CVE-2025-14443) by pointing image references "
-            "at internal IPs (127.0.0.1, 169.254.169.254, cluster services). The API server "
-            "makes HTTP requests on the user's behalf without IP validation."
+            "An attacker who can modify pod labels can redirect Service traffic to their pod. "
+            "An attacker who can create Services can expose internal pods externally via "
+            "NodePort or LoadBalancer type."
         ),
         "References": (
-            "CVE-2025-14443 | "
-            "https://github.com/tuxerrante/openshift-ssrf"
+            "K8s Docs: https://kubernetes.io/docs/concepts/services-networking/service/"
         ),
         "RemediationInfo": (
-            "Configure allowedRegistriesForImport in image policy. Apply latest OpenShift patches."
+            "Restrict Service creation to operators. Monitor for NodePort/LoadBalancer services."
         ),
-        "OPSEC": "ImageStreamImport requests are logged in the audit log.",
+        "OPSEC": "Service creation/modification is logged in the audit log.",
     },
-    "OS_HasImagePolicy": {
-        "General": "Cluster enforces image signature verification via ClusterImagePolicy.",
+}
+
+IMAGESTREAM_CONTEXT = {
+    "OS_ImportsImage": {
+        "General": (
+            "This ImageStream imports container images from an external registry. "
+            "ImageStreams track image metadata and tag updates, and can trigger automatic "
+            "redeployments when tags are updated. The registryURL property shows the "
+            "external source registry."
+        ),
         "AbuseInfo": (
-            "Without ClusterImagePolicy covering all registries, unsigned and potentially "
-            "tampered images can run in the cluster — supply chain attack vector."
+            "A compromised ImageStream tag enables a silent supply chain attack. If an "
+            "attacker can modify an ImageStream tag to point to a malicious image, all "
+            "Deployments referencing that tag will automatically pull and run the attacker's "
+            "image on the next rollout. This is especially dangerous for ImageStreams "
+            "importing from public registries (docker.io, quay.io) where upstream image "
+            "compromise affects all downstream consumers."
         ),
         "References": (
-            "NIST 800-190 | Red Hat Sigstore documentation"
+            "MITRE ATT&CK: T1195.002 - Supply Chain Compromise: Compromise Software Supply Chain | "
+            "OpenShift Docs: https://docs.redhat.com/en/documentation/openshift_container_platform/4.15/html/images/managing-image-streams"
         ),
         "RemediationInfo": (
-            "Create ClusterImagePolicy objects covering all allowed registries. "
-            "Use cosign/sigstore for image signing."
+            "Pin ImageStream tags to specific image digests rather than mutable tags. "
+            "Restrict ImageStream modification to trusted CI/CD service accounts only. "
+            "Use image signature verification. Prefer internal registry images over "
+            "external public registries. Audit ImageStream tag changes in the audit log."
         ),
-        "OPSEC": "Image policy violations are logged by the admission controller.",
+        "OPSEC": (
+            "ImageStream tag updates are logged in the OpenShift audit log. However, "
+            "the actual image content change happens at the registry level and may not "
+            "generate cluster-side alerts. Monitor for ImageStream tag modifications "
+            "outside of normal CI/CD pipelines."
+        ),
+    },
+}
+
+AGGREGATION_CONTEXT = {
+    "OS_AggregatesInto": {
+        "General": (
+            "This ClusterRole's rules are automatically merged into the target aggregate "
+            "ClusterRole by the Kubernetes API server. Aggregate ClusterRoles (like admin, "
+            "edit, view) use label selectors to combine rules from multiple source roles. "
+            "Any ClusterRole with a matching label is automatically included."
+        ),
+        "AbuseInfo": (
+            "An attacker who can create ClusterRoles can inject arbitrary RBAC rules into "
+            "aggregate roles (admin, edit, view) by setting the correct aggregation label "
+            "(e.g., rbac.authorization.k8s.io/aggregate-to-admin: 'true'). The Kubernetes "
+            "API server automatically merges the new rules into the aggregate role. Every "
+            "subject already bound to that aggregate role immediately inherits the injected "
+            "permissions — no binding changes required. This is stealthy because no "
+            "ClusterRoleBinding events are generated."
+        ),
+        "References": (
+            "MITRE ATT&CK: T1098.006 - Account Manipulation: Additional Cloud Roles | "
+            "K8s Docs: https://kubernetes.io/docs/reference/access-authn-authz/rbac/#aggregated-clusterroles | "
+            "MITRE: T1078.004 - Valid Accounts: Cloud Accounts"
+        ),
+        "RemediationInfo": (
+            "Restrict ClusterRole creation to cluster-admin only. Audit existing aggregate "
+            "roles: oc get clusterroles -o json | jq '.items[] | select(.aggregationRule) | "
+            "{name: .metadata.name, selectors: .aggregationRule}'. Monitor for new ClusterRoles "
+            "with aggregation labels: rbac.authorization.k8s.io/aggregate-to-admin, "
+            "aggregate-to-edit, aggregate-to-view. Alert on ClusterRole creation events where "
+            "labels match known aggregation patterns."
+        ),
+        "OPSEC": (
+            "ClusterRole creation IS logged in the audit log, but the aggregation merge is "
+            "performed automatically by the API server with no separate audit event. Defenders "
+            "must correlate ClusterRole creation events with label inspection to detect this. "
+            "No ClusterRoleBinding modification event is generated — the permissions simply appear."
+        ),
     },
 }
 
@@ -650,7 +776,9 @@ def get_edge_context(edge_kind):
     """Return the security context dict for an edge kind, or None."""
     for ctx_dict in (RBAC_BINDING_CONTEXT, PERMISSION_VERB_CONTEXT,
                      SUBRESOURCE_CONTEXT, SCC_CONTEXT, WORKLOAD_CONTEXT,
-                     MISCONFIGURATION_CONTEXT):
+                     HOSTPATH_CONTEXT, CONFIGMAP_CONTEXT, CRONJOB_CONTEXT,
+                     ROUTE_SERVICE_CONTEXT, IMAGESTREAM_CONTEXT,
+                     AGGREGATION_CONTEXT):
         if edge_kind in ctx_dict:
             return ctx_dict[edge_kind]
     return None

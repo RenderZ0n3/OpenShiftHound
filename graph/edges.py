@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 from bhopengraph.Edge import Edge as _BHEdge
 from bhopengraph.Properties import Properties as _BHProperties
 
-# security_context.py retained as reference documentation for edge semantics
+from graph.security_context import get_edge_context
 
 _PRIMITIVE_TYPES = (str, int, float, bool)
 
@@ -28,20 +28,21 @@ def _norm_id(v):
 
 
 def _make_edge(start, end, kind, properties=None):
-    """Create a bhopengraph.Edge with normalized IDs and structural properties only.
-
-    Security context is NOT stored on edges because BloodHound CE's React Query
-    cache uses edge IDs that can collide across Cypher queries, causing stale
-    context to display in the Relationship Information panel. Context descriptions
-    live in oshound_queries.json (query descriptions) and security_context.py
-    (reference documentation) instead.
-    """
+    """Create a bhopengraph.Edge with normalized IDs and security context."""
     start = _norm_id(start) or start
     end = _norm_id(end) or end
 
+    # Merge explicit properties with security context for this edge kind
+    merged = dict(properties or {})
+    ctx = get_edge_context(kind)
+    if ctx:
+        for k, v in ctx.items():
+            if k not in merged:
+                merged[k] = v
+
     bh_props = None
-    if properties:
-        clean = {k: v for k, v in properties.items()
+    if merged:
+        clean = {k: v for k, v in merged.items()
                  if v is not None and isinstance(v, _PRIMITIVE_TYPES)}
         if clean:
             bh_props = _BHProperties(**clean)
@@ -77,6 +78,16 @@ SUBRESOURCE_EDGE_MAP = {
     ("nodes", "proxy", "create"): "OS_CanProxyNode",
     ("pods", "ephemeralcontainers", "patch"): "OS_CanInjectEphemeral",
     ("pods", "ephemeralcontainers", "update"): "OS_CanInjectEphemeral",
+    # Phase 7: New subresource edges
+    ("pods", "eviction", "create"): "OS_CanEvictPods",
+    ("deployments", "scale", "update"): "OS_CanScaleWorkload",
+    ("deployments", "scale", "patch"): "OS_CanScaleWorkload",
+    ("replicasets", "scale", "update"): "OS_CanScaleWorkload",
+    ("replicasets", "scale", "patch"): "OS_CanScaleWorkload",
+    ("statefulsets", "scale", "update"): "OS_CanScaleWorkload",
+    ("statefulsets", "scale", "patch"): "OS_CanScaleWorkload",
+    ("nodes", "status", "update"): "OS_CanManageNodeStatus",
+    ("nodes", "status", "patch"): "OS_CanManageNodeStatus",
 }
 
 
@@ -383,6 +394,71 @@ class EdgeBuilder:
 
         return edges
 
+    # ── HostPath Edges ──
+
+    def build_pod_hostpath_edges(self, pods):
+        """OS_MountsHostPath: Pod → Node (from hostPath volumes)."""
+        CRITICAL_PATHS = {"/", "/etc", "/var/run/docker.sock", "/var/run/crio/crio.sock",
+                          "/var/lib/kubelet", "/root", "/home", "/proc", "/sys"}
+        edges = []
+        for p in pods:
+            p_id = p.get("metadata", {}).get("uid", "")
+            node_name = p.get("spec", {}).get("nodeName", "")
+            if not node_name:
+                continue
+            spec = p.get("spec", {})
+
+            # Build volume name → hostPath mapping
+            vol_map = {}  # volume_name -> {"path": ..., "type": ...}
+            for vol in (spec.get("volumes", []) or []):
+                hp = vol.get("hostPath")
+                if hp and hp.get("path"):
+                    vol_map[vol.get("name", "")] = hp
+
+            if not vol_map:
+                continue
+
+            # Cross-reference with container volumeMounts for readOnly
+            seen = set()
+            containers = (spec.get("containers", []) or []) + (spec.get("initContainers", []) or [])
+            for c in containers:
+                for vm in (c.get("volumeMounts", []) or []):
+                    vol_name = vm.get("name", "")
+                    if vol_name not in vol_map:
+                        continue
+                    hp = vol_map[vol_name]
+                    host_path = hp.get("path", "")
+                    dedup_key = (p_id, host_path)
+                    if dedup_key in seen:
+                        continue
+                    seen.add(dedup_key)
+
+                    is_critical = any(host_path == cp or host_path.rstrip("/") == cp
+                                      for cp in CRITICAL_PATHS)
+                    edges.append(_make_edge(p_id, node_name, "OS_MountsHostPath", {
+                        "hostPath": host_path,
+                        "mountPath": vm.get("mountPath", ""),
+                        "readOnly": vm.get("readOnly", False),
+                        "isCriticalPath": is_critical,
+                    }))
+
+            # Also emit for hostPath volumes not matched to a mount (rare but possible)
+            for vol_name, hp in vol_map.items():
+                host_path = hp.get("path", "")
+                dedup_key = (p_id, host_path)
+                if dedup_key in seen:
+                    continue
+                seen.add(dedup_key)
+                is_critical = any(host_path == cp or host_path.rstrip("/") == cp
+                                  for cp in CRITICAL_PATHS)
+                edges.append(_make_edge(p_id, node_name, "OS_MountsHostPath", {
+                    "hostPath": host_path,
+                    "readOnly": False,
+                    "isCriticalPath": is_critical,
+                }))
+
+        return edges
+
     # ── OAuth Edges ──
 
     def build_oauthclient_edges(self, oauthclients, cluster_id):
@@ -393,109 +469,162 @@ class EdgeBuilder:
             edges.append(_make_edge(cluster_id, name, "OS_HasOAuthClient"))
         return edges
 
-    # ── Route Edges ──
+    # ── ConfigMap Edges ──
 
-    def build_route_edges(self, routes):
-        """OS_HasRoute: Namespace → Route."""
-        edges = []
-        for r in routes:
-            uid = r.get("metadata", {}).get("uid", "")
-            ns = r.get("metadata", {}).get("namespace", "")
-            if ns:
-                edges.append(_make_edge(ns, uid, "OS_HasRoute"))
-        return edges
-
-    # ── OAuth Config Edges ──
-
-    def build_oauth_config_edges(self, oauth_configs, cluster_id):
-        """OS_HasOAuthConfig: Cluster → OAuthConfig."""
-        edges = []
-        for _ in oauth_configs:
-            edges.append(_make_edge(cluster_id, "oauth::cluster", "OS_HasOAuthConfig"))
-        return edges
-
-    # ── BuildConfig Edges ──
-
-    def build_buildconfig_edges(self, buildconfigs):
-        """OS_HasBuildConfig: Namespace → BuildConfig."""
-        edges = []
-        for bc in buildconfigs:
-            uid = bc.get("metadata", {}).get("uid", "")
-            ns = bc.get("metadata", {}).get("namespace", "")
-            if ns:
-                edges.append(_make_edge(ns, uid, "OS_HasBuildConfig"))
-        return edges
-
-    # ── ImageStream Edges ──
-
-    def build_imagestream_edges(self, imagestreams):
-        """OS_HasImageStream: Namespace → ImageStream."""
-        edges = []
-        for i in imagestreams:
-            uid = i.get("metadata", {}).get("uid", "")
-            ns = i.get("metadata", {}).get("namespace", "")
-            if ns:
-                edges.append(_make_edge(ns, uid, "OS_HasImageStream"))
-        return edges
-
-    # ── ClusterImagePolicy Edges ──
-
-    def build_image_policy_edges(self, policies, cluster_id):
-        """OS_HasImagePolicy: Cluster → ClusterImagePolicy."""
-        edges = []
-        for p in policies:
-            name = p.get("metadata", {}).get("name", "")
-            edges.append(_make_edge(cluster_id, f"cip::{name}", "OS_HasImagePolicy"))
-        return edges
-
-    # ── Pod Secret Env Edges ──
-
-    def build_pod_secret_env_edges(self, pods, secret_lookup=None):
-        """OS_UsesSecretEnv: Pod → Secret (from env var references, CIS 5.4.1)."""
+    def build_pod_configmap_edges(self, pods, configmap_lookup=None):
+        """OS_MountsConfigMap: Pod → ConfigMap (from volumes and envFrom)."""
         edges = []
         for p in pods:
             p_id = p.get("metadata", {}).get("uid", "")
             ns = p.get("metadata", {}).get("namespace", "")
             spec = p.get("spec", {})
             seen = set()
-            for container in (spec.get("containers", []) or []):
-                for e in (container.get("env", []) or []):
-                    ref = (e.get("valueFrom") or {}).get("secretKeyRef")
-                    if ref and ref.get("name"):
-                        key = f"{ns}/{ref['name']}"
+
+            # Volume mounts
+            for vol in (spec.get("volumes", []) or []):
+                cm = vol.get("configMap", {})
+                if cm and cm.get("name"):
+                    key = f"{ns}/{cm['name']}"
+                    if key not in seen:
+                        seen.add(key)
+                        cm_id = configmap_lookup.get(key, key) if configmap_lookup else key
+                        edges.append(_make_edge(p_id, cm_id, "OS_MountsConfigMap"))
+
+            # envFrom on containers
+            containers = (spec.get("containers", []) or []) + (spec.get("initContainers", []) or [])
+            for container in containers:
+                for env_from in (container.get("envFrom", []) or []):
+                    cm_ref = env_from.get("configMapRef", {})
+                    if cm_ref and cm_ref.get("name"):
+                        key = f"{ns}/{cm_ref['name']}"
                         if key not in seen:
                             seen.add(key)
-                            secret_id = secret_lookup.get(key, key) if secret_lookup else key
-                            edges.append(_make_edge(p_id, secret_id, "OS_UsesSecretEnv", {
-                                "env_var": e.get("name", ""),
-                                "secret_key": ref.get("key", ""),
-                            }))
-                for ef in (container.get("envFrom", []) or []):
-                    sr = ef.get("secretRef")
-                    if sr and sr.get("name"):
-                        key = f"{ns}/{sr['name']}"
-                        if key not in seen:
-                            seen.add(key)
-                            secret_id = secret_lookup.get(key, key) if secret_lookup else key
-                            edges.append(_make_edge(p_id, secret_id, "OS_UsesSecretEnv"))
+                            cm_id = configmap_lookup.get(key, key) if configmap_lookup else key
+                            edges.append(_make_edge(p_id, cm_id, "OS_MountsConfigMap"))
+
         return edges
 
-    # ── Aggregated ClusterRole Edges ──
+    # ── CronJob Edges ──
 
-    def build_aggregate_clusterrole_edges(self, clusterroles):
-        """OS_AggregatesTo: ClusterRole → ClusterRole (via aggregate labels)."""
+    def build_cronjob_sa_edges(self, cronjobs, sa_lookup):
+        """OS_SchedulesAs: CronJob → ServiceAccount."""
         edges = []
-        target_map = {
-            "rbac.authorization.k8s.io/aggregate-to-admin": "admin",
-            "rbac.authorization.k8s.io/aggregate-to-edit": "edit",
-            "rbac.authorization.k8s.io/aggregate-to-view": "view",
-        }
-        for cr in clusterroles:
-            name = cr.get("metadata", {}).get("name", "")
-            labels = cr.get("metadata", {}).get("labels", {}) or {}
-            for label_key, target_role in target_map.items():
-                if labels.get(label_key) == "true":
-                    edges.append(_make_edge(name, target_role, "OS_AggregatesTo", {
-                        "target_role": target_role,
+        for cj in cronjobs:
+            cj_id = cj.get("metadata", {}).get("uid", "")
+            ns = cj.get("metadata", {}).get("namespace", "")
+            tmpl_spec = (cj.get("spec", {})
+                          .get("jobTemplate", {})
+                          .get("spec", {})
+                          .get("template", {})
+                          .get("spec", {}))
+            sa_name = tmpl_spec.get("serviceAccountName", "default")
+            sa_key = f"{ns}/{sa_name}"
+            sa_id = sa_lookup.get(sa_key)
+            if sa_id:
+                edges.append(_make_edge(cj_id, sa_id, "OS_SchedulesAs"))
+        return edges
+
+    # ── Route / Service Edges ──
+
+    def build_route_service_edges(self, routes, service_lookup):
+        """OS_RoutesTo: Route → Service."""
+        edges = []
+        for r in routes:
+            r_id = r.get("metadata", {}).get("uid", "")
+            ns = r.get("metadata", {}).get("namespace", "")
+            to = r.get("spec", {}).get("to", {}) or {}
+            svc_name = to.get("name", "")
+            if svc_name:
+                svc_key = f"{ns}/{svc_name}"
+                svc_id = service_lookup.get(svc_key, svc_key)
+                edges.append(_make_edge(r_id, svc_id, "OS_RoutesTo"))
+        return edges
+
+    def build_service_pod_edges(self, services, pods):
+        """OS_SelectsPod: Service → Pod (via label selector matching)."""
+        edges = []
+        # Build pod label index: {ns: [{uid, labels}, ...]}
+        pod_index = {}
+        for p in pods:
+            ns = p.get("metadata", {}).get("namespace", "")
+            uid = p.get("metadata", {}).get("uid", "")
+            labels = p.get("metadata", {}).get("labels", {}) or {}
+            pod_index.setdefault(ns, []).append({"uid": uid, "labels": labels})
+
+        for s in services:
+            s_id = s.get("metadata", {}).get("uid", "")
+            ns = s.get("metadata", {}).get("namespace", "")
+            selector = s.get("spec", {}).get("selector", {}) or {}
+            if not selector:
+                continue
+
+            for pod_info in pod_index.get(ns, []):
+                pod_labels = pod_info["labels"]
+                # All selector labels must match
+                if all(pod_labels.get(k) == v for k, v in selector.items()):
+                    edges.append(_make_edge(s_id, pod_info["uid"], "OS_SelectsPod"))
+
+        return edges
+
+    # ── ImageStream Edges ──
+
+    def build_imagestream_edges(self, imagestreams, cluster_id):
+        """OS_ImportsImage: ImageStream → Cluster (indicates external image source)."""
+        edges = []
+        for i in imagestreams:
+            i_id = i.get("metadata", {}).get("uid", "")
+            status = i.get("status", {})
+            repo = status.get("dockerImageRepository", "")
+            if repo:
+                edges.append(_make_edge(i_id, cluster_id, "OS_ImportsImage", {
+                    "registryURL": repo,
+                }))
+        return edges
+
+    # ── Aggregation Edges ──
+
+    def build_aggregation_edges(self, clusterroles):
+        """
+        OS_AggregatesInto: ClusterRole → Aggregate ClusterRole.
+
+        Kubernetes aggregate ClusterRoles use label selectors to automatically
+        inherit rules from other ClusterRoles. For example, the built-in 'admin'
+        role aggregates from roles labeled 'rbac.authorization.k8s.io/aggregate-to-admin: true'.
+
+        This edge connects source ClusterRoles to the aggregate roles they feed
+        into, enabling attack path visualization: if an attacker can create a
+        ClusterRole with the right label, the aggregate role (and all its bound
+        subjects) automatically inherit the injected rules.
+        """
+        edges = []
+
+        # Build a map: label key-value -> aggregate role name
+        # e.g. ("rbac.authorization.k8s.io/aggregate-to-admin", "true") -> "admin"
+        agg_selectors = {}  # {(label_key, label_value): agg_role_name}
+        for role in clusterroles:
+            name = role.get("metadata", {}).get("name", "")
+            agg_rule = role.get("aggregationRule")
+            if not agg_rule:
+                continue
+            selectors = agg_rule.get("clusterRoleSelectors", []) or []
+            for selector in selectors:
+                match_labels = selector.get("matchLabels", {}) or {}
+                for lk, lv in match_labels.items():
+                    agg_selectors[(lk, lv)] = name
+
+        if not agg_selectors:
+            return edges
+
+        # For each non-aggregate ClusterRole, check if its labels match any
+        # aggregate selector
+        for role in clusterroles:
+            name = role.get("metadata", {}).get("name", "")
+            labels = role.get("metadata", {}).get("labels", {}) or {}
+            for (lk, lv), agg_name in agg_selectors.items():
+                if labels.get(lk) == lv and name != agg_name:
+                    edges.append(_make_edge(name, agg_name, "OS_AggregatesInto", {
+                        "selectorLabel": lk,
+                        "selectorValue": lv,
                     }))
+
         return edges
