@@ -1,4 +1,4 @@
-# OSHound
+# OpenShiftHound
 
 **OpenShift BloodHound Collector** — Map attack paths in Red Hat OpenShift and Kubernetes clusters using [BloodHound Community Edition](https://github.com/SpecterOps/BloodHound).
 
